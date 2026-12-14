@@ -1,6 +1,7 @@
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
 
 import type { Account } from '@/api/accounts'
+import { isWorkspaceAccount } from './workspaceDisplay'
 
 type AccountSelectionRuntimeOptions = {
   accounts: Ref<Account[]>
@@ -13,7 +14,7 @@ export function useAccountSelectionRuntime(options: AccountSelectionRuntimeOptio
   const selectedCount = computed(() => selectedIds.value.length)
   const allVisibleSelected = computed(() => {
     const visible = options.pagedAccounts.value
-      .filter((item) => !item.is_demo)
+      .filter((item) => !item.is_demo && !isWorkspaceAccount(item))
       .map((item) => item.id)
     if (!visible.length) return false
     return visible.every((id) => selectedSet.value.has(id))
@@ -21,7 +22,7 @@ export function useAccountSelectionRuntime(options: AccountSelectionRuntimeOptio
 
   function pruneToCurrentAccounts() {
     if (!selectedIds.value.length) return
-    const existingIds = new Set(options.accounts.value.map((item) => item.id))
+    const existingIds = new Set(options.accounts.value.filter((item) => !isWorkspaceAccount(item)).map((item) => item.id))
     selectedIds.value = selectedIds.value.filter((id) => existingIds.has(id))
   }
 
@@ -30,6 +31,8 @@ export function useAccountSelectionRuntime(options: AccountSelectionRuntimeOptio
   }
 
   function toggleSelect(accountId: string, checked?: boolean) {
+    const target = options.accounts.value.find((item) => item.id === accountId)
+    if (target && isWorkspaceAccount(target)) return
     const next = new Set(selectedIds.value)
     const shouldSelect = typeof checked === 'boolean' ? checked : !next.has(accountId)
     if (shouldSelect) {
@@ -46,7 +49,7 @@ export function useAccountSelectionRuntime(options: AccountSelectionRuntimeOptio
 
   function toggleSelectAllVisible(checked?: boolean) {
     const ids = options.pagedAccounts.value
-      .filter((item) => !item.is_demo)
+      .filter((item) => !item.is_demo && !isWorkspaceAccount(item))
       .map((item) => item.id)
     const next = new Set(selectedIds.value)
     const shouldSelect = typeof checked === 'boolean' ? checked : !allVisibleSelected.value

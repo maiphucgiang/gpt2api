@@ -2,7 +2,7 @@
   <article
     class="ui-card flex h-full flex-col gap-4 transition-all"
     :class="[rowClass(item), selected ? 'ring-2 ring-primary/30' : 'hover:border-primary/30']"
-    v-memo="[signature, detailSignature, selected, refreshing, resetting]"
+    v-memo="[signature, detailSignature, workspaceSignature, selected, refreshing, resetting]"
   >
     <div class="flex items-start justify-between gap-3">
       <div class="flex min-w-0 items-start gap-3">
@@ -54,6 +54,25 @@
       :columns="2"
     />
 
+    <div v-if="workspaceRecords.length" class="space-y-2 rounded-lg border border-border/70 bg-muted/20 p-3">
+      <p class="text-xs font-medium text-muted-foreground">工作区</p>
+      <div
+        v-for="workspace in workspaceRecords"
+        :key="workspace.id"
+        class="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2 first:border-t-0 first:pt-0"
+      >
+        <div class="min-w-0 flex-1">
+          <p class="truncate text-sm font-medium text-foreground">{{ workspaceDisplayName(item, workspace) }}</p>
+          <p class="mt-0.5 text-xs text-muted-foreground">
+            {{ accountSourceText(workspace) }} · 图片剩余 {{ accountQuotaText(workspace) }} · 重置 {{ accountRestoreText(workspace) }}
+          </p>
+        </div>
+        <Button size="xs" variant="outline" root-class="w-14 justify-center" @click="emit('toggle-enabled', workspace)">
+          {{ workspace.enabled ? '停用' : '启用' }}
+        </Button>
+      </div>
+    </div>
+
     <AccountActionButtons
       class="mt-auto"
       :item="item"
@@ -72,13 +91,15 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Checkbox, KeyValueList, StatusDetailPill, StatusPill } from 'nanocat-ui'
+import { Button, Checkbox, KeyValueList, StatusDetailPill, StatusPill } from 'nanocat-ui'
 
 import AccountActionButtons from '@/components/ai/AccountActionButtons.vue'
 import type { Account } from '@/api/accounts'
 import {
   accountDetailItems,
   accountPrimaryText,
+  accountQuotaText,
+  accountRestoreText,
   accountRowSignature,
   accountSecondaryText,
   accountSourceText,
@@ -89,6 +110,7 @@ import {
   statusRawError,
   statusText,
 } from './viewUtils'
+import { workspaceDisplayName } from './workspaceDisplay'
 
 const props = withDefaults(defineProps<{
   item: Account
@@ -97,14 +119,17 @@ const props = withDefaults(defineProps<{
   resetting?: boolean
   statusDetailCardClass?: string
   statusDetailText: (item: Account) => string
+  workspaceRecords?: Account[]
 }>(), {
   refreshing: false,
   resetting: false,
   statusDetailCardClass: '',
+  workspaceRecords: () => [],
 })
 
 const signature = computed(() => accountRowSignature(props.item))
 const detailSignature = computed(() => boundedSignatureText(props.statusDetailText(props.item)))
+const workspaceSignature = computed(() => props.workspaceRecords.map(accountRowSignature).join('|'))
 
 const emit = defineEmits<{
   (e: 'toggle-select', id: string, checked: boolean): void

@@ -130,25 +130,40 @@
                 />
               </td>
             </tr>
-            <AccountTableRow
-              v-for="item in pagedAccounts"
-              :key="item.id"
-              :item="item"
-              :selected="isSelected(item.id)"
-              :refreshing="refreshingAccountId === item.id"
-              :resetting="resettingAccountId === item.id"
-              :status-detail-card-class="accountStatusDetailCardClass"
-              :status-detail-text="accountStatusDetailText"
-              @toggle-select="toggleSelect"
-              @copy-token="copyAccountToken"
-              @edit="openEditModal"
-              @toggle-enabled="toggleEnabled"
-              @refresh-token="refreshToken"
-              @reset-state="resetAccountState"
-              @copy-final-checkout-link="copyFinalCheckoutLink"
-              @open-final-checkout-link="openFinalCheckoutLink"
-              @remove="removeAccount"
-            />
+            <template v-for="row in pagedAccountRows" :key="row.key">
+              <template v-if="row.kind === 'main'">
+                <AccountTableRow
+                  :item="row.account"
+                  :selected="isSelected(row.account.id)"
+                  :refreshing="refreshingAccountId === row.account.id"
+                  :resetting="resettingAccountId === row.account.id"
+                  :status-detail-card-class="accountStatusDetailCardClass"
+                  :status-detail-text="accountStatusDetailText"
+                  @toggle-select="toggleSelect"
+                  @copy-token="copyAccountToken"
+                  @edit="openEditModal"
+                  @toggle-enabled="toggleEnabled"
+                  @refresh-token="refreshToken"
+                  @reset-state="resetAccountState"
+                  @copy-final-checkout-link="copyFinalCheckoutLink"
+                  @open-final-checkout-link="openFinalCheckoutLink"
+                  @remove="removeAccount"
+                />
+                <tr v-if="row.account.workspace_sync_error" class="border-t border-border bg-rose-500/5">
+                  <td colspan="10" class="py-2 pl-12 pr-5 text-xs text-rose-600">
+                    工作区同步失败：{{ row.account.workspace_sync_error }}
+                  </td>
+                </tr>
+              </template>
+              <AccountWorkspaceRow
+                v-if="row.kind === 'workspace'"
+                :item="row.account"
+                :parent="row.parent"
+                :status-detail-card-class="accountStatusDetailCardClass"
+                :status-detail-text="accountStatusDetailText"
+                @toggle-enabled="toggleEnabled"
+              />
+            </template>
           </tbody>
         </table>
       </TableShell>
@@ -163,12 +178,13 @@
         </div>
 
         <AccountGridCard
-          v-for="item in pagedAccounts"
-          :key="`${item.id}-card`"
-          :item="item"
-          :selected="isSelected(item.id)"
-          :refreshing="refreshingAccountId === item.id"
-          :resetting="resettingAccountId === item.id"
+          v-for="row in pagedMainAccountRows"
+          :key="row.key"
+          :item="row.account"
+          :workspace-records="row.workspaceRecords"
+          :selected="isSelected(row.account.id)"
+          :refreshing="refreshingAccountId === row.account.id"
+          :resetting="resettingAccountId === row.account.id"
           :status-detail-card-class="accountStatusDetailCardClass"
           :status-detail-text="accountStatusDetailText"
           @toggle-select="toggleSelect"
@@ -793,6 +809,7 @@ import TableShell from '@/components/ai/TableShell.vue'
 import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
 import type { Account } from '@/api/accounts'
 import AccountGridCard from './accounts/AccountGridCard.vue'
+import AccountWorkspaceRow from './accounts/AccountWorkspaceRow.vue'
 import AccountTableRow from './accounts/AccountTableRow.vue'
 import { useAccountsPage } from './accounts/useAccountsPage'
 import { useAccountActionMenuRuntime } from './accounts/accountActionMenuRuntime'
@@ -913,7 +930,7 @@ const {
   accountStatusOptions,
   form,
   filteredAccounts,
-  pagedAccounts,
+  pagedAccountRows,
   loadData,
   loadAccountGroups,
   setViewMode,
@@ -990,6 +1007,8 @@ function accountGroupLabel(groupId: string | undefined) {
 function accountStatusDetailText(item: Account) {
   return buildAccountStatusDetailText(item, accountGroupLabel, accountProxyText)
 }
+
+const pagedMainAccountRows = computed(() => pagedAccountRows.value.filter((row) => row.kind === 'main'))
 
 const refreshProgressItems = computed(() => buildAccountProgressMetricItems(
   refreshProgressMetricLabel.value,

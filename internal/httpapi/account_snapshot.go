@@ -74,7 +74,16 @@ func (s *Server) refreshAccountSnapshotExpected(ctx context.Context, ref string,
 	client := s.openAIAccountClient()
 	version := store.CredentialsOf(account)
 	var checkpointErr error
-	external := accountpolicy.External(account)
+	isWorkspace := isWorkspaceAccount(account)
+	if isWorkspace {
+		account, version, err = s.prepareWorkspaceAccountRefresh(ctx, client, account, version, rotate)
+		if err != nil {
+			flight.err = err
+			return nil, err
+		}
+		flight.account = cloneMap(account)
+	}
+	external := !isWorkspace && accountpolicy.External(account)
 	synced := false
 	sync := func(rejected bool) error {
 		updated, syncErr := s.syncExternalCredentials(ctx, account, rejected)
@@ -91,7 +100,19 @@ func (s *Server) refreshAccountSnapshotExpected(ctx context.Context, ref string,
 			return nil, syncErr
 		}
 	}
-	result, err := client.RefreshWithCheckpoint(ctx, account, rotate && !external, func(tokens provider.AccountRefreshResult) error {
+	if !isWorkspace {
+		account, version, err = s.alignAccountWorkspaceToken(ctx, client, account, version)
+		if err != nil {
+			flight.err = err
+			return nil, err
+		}
+		flight.account = cloneMap(account)
+	}
+	refreshRotate := rotate && !external
+	if isWorkspace {
+		refreshRotate = false
+	}
+	result, err := client.RefreshWithCheckpoint(ctx, account, refreshRotate, func(tokens provider.AccountRefreshResult) error {
 		updated, err := s.store.SaveAccountCredentials(version, tokens.AccessToken, tokens.RefreshToken, tokens.IDToken)
 		if updated != nil {
 			account = updated
@@ -107,6 +128,13 @@ func (s *Server) refreshAccountSnapshotExpected(ctx context.Context, ref string,
 			flight.err = syncErr
 			return nil, syncErr
 		}
+		aligned, alignedVersion, alignErr := s.alignAccountWorkspaceToken(ctx, client, account, version)
+		if alignErr != nil {
+			flight.err = alignErr
+			return nil, alignErr
+		}
+		account, version = aligned, alignedVersion
+		flight.account = cloneMap(account)
 		result, err = client.RefreshWithCheckpoint(ctx, account, false, nil)
 	}
 	now := time.Now().UTC()
@@ -147,5 +175,8 @@ func (s *Server) refreshAccountSnapshotExpected(ctx context.Context, ref string,
 	fields["survival_plan_type"] = plan
 	fields["survival_check_error"] = nil
 	flight.account, flight.err = s.store.CompleteAccountRefresh(version, fields)
+	if flight.err == nil && !isWorkspace {
+		flight.account = s.syncAccountWorkspaces(ctx, flight.account)
+	}
 	return cloneMap(flight.account), flight.err
 }

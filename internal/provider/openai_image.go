@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/maiphucgiang/gpt2api/internal/accounts"
+	"github.com/maiphucgiang/gpt2api/internal/model"
 	"github.com/maiphucgiang/gpt2api/internal/protocol"
 	proxyruntime "github.com/maiphucgiang/gpt2api/internal/proxy"
 	"golang.org/x/crypto/sha3"
@@ -38,7 +39,6 @@ type OpenAIImage struct {
 	Client                  *http.Client
 	Proxy                   *proxyruntime.Manager
 	RequestTimeout          time.Duration
-	EditableModel           string
 	EditableReasoningEffort string
 	pollInterval            time.Duration
 	browserMu               sync.Mutex
@@ -124,7 +124,6 @@ func NewOpenAIImage(baseURL string, client *http.Client, proxy *proxyruntime.Man
 		Client:                  client,
 		Proxy:                   proxy,
 		RequestTimeout:          timeout,
-		EditableModel:           EditableFileModel,
 		EditableReasoningEffort: editableFileThinkingEffort,
 		pollInterval:            5 * time.Second,
 		browsers:                map[string]*browserHTTP{},
@@ -182,7 +181,7 @@ func (o *OpenAIImage) Generate(ctx context.Context, account accounts.Account, pr
 	proxyruntime.ObserveImageLeaseStage(ctx, time.Since(stageStarted), openAIImageSlowRequirements)
 
 	stageStarted = time.Now()
-	conduit, err := o.prepare(ctx, account, requirements, prompt, model)
+	conduit, err := o.prepare(ctx, account, requirements, prompt)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +190,7 @@ func (o *OpenAIImage) Generate(ctx context.Context, account accounts.Account, pr
 
 	stageStarted = time.Now()
 	checkpoint := newImageCheckpoint(inputs, references)
-	conversationID, imageRefs, err := o.start(ctx, account, requirements, conduit, prompt, model, size, quality, references, func(id string) error {
+	conversationID, imageRefs, err := o.start(ctx, account, requirements, conduit, prompt, size, quality, references, func(id string) error {
 		checkpoint.ConversationID = id
 		return notifyImageCheckpoint(ctx, account, checkpoint)
 	})
@@ -421,12 +420,13 @@ func (o *OpenAIImage) chatRequirements(ctx context.Context, account accounts.Acc
 	return openAIRequirements{Token: token, ProofToken: proof, Turnstile: turnstile, SOToken: stringValue(finalized["so_token"])}, nil
 }
 
-func (o *OpenAIImage) prepare(ctx context.Context, account accounts.Account, requirements openAIRequirements, prompt, model string) (string, error) {
+func (o *OpenAIImage) prepare(ctx context.Context, account accounts.Account, requirements openAIRequirements, prompt string) (string, error) {
+	upstreamModel, _ := model.UpstreamModelForAccount(account.Fields, "auto")
 	payload := map[string]any{
 		"action":                "next",
 		"fork_from_shared_post": false,
 		"parent_message_id":     firstUUID(),
-		"model":                 openAIImageModel(model),
+		"model":                 upstreamModel,
 		"client_prepare_state":  "success",
 		"timezone_offset_min":   -480,
 		"timezone":              "Asia/Shanghai",
@@ -455,7 +455,7 @@ func (o *OpenAIImage) prepare(ctx context.Context, account accounts.Account, req
 	return token, nil
 }
 
-func (o *OpenAIImage) start(ctx context.Context, account accounts.Account, requirements openAIRequirements, conduit, prompt, model, size, quality string, references []openAIImageReference, checkpoint func(string) error) (string, []string, error) {
+func (o *OpenAIImage) start(ctx context.Context, account accounts.Account, requirements openAIRequirements, conduit, prompt, size, quality string, references []openAIImageReference, checkpoint func(string) error) (string, []string, error) {
 	parts := make([]any, 0, len(references)+1)
 	attachments := make([]any, 0, len(references))
 	for _, ref := range references {
@@ -484,6 +484,7 @@ func (o *OpenAIImage) start(ctx context.Context, account accounts.Account, requi
 	if len(attachments) > 0 {
 		metadata["attachments"] = attachments
 	}
+	upstreamModel, _ := model.UpstreamModelForAccount(account.Fields, "auto")
 	payload := map[string]any{
 		"action": "next",
 		"messages": []any{map[string]any{
@@ -493,7 +494,7 @@ func (o *OpenAIImage) start(ctx context.Context, account accounts.Account, requi
 			"metadata":    metadata,
 		}},
 		"parent_message_id":                    firstUUID(),
-		"model":                                openAIImageModel(model),
+		"model":                                upstreamModel,
 		"client_prepare_state":                 "sent",
 		"timezone_offset_min":                  -480,
 		"timezone":                             "Asia/Shanghai",
@@ -1443,19 +1444,6 @@ func isOpenAIImageFileID(value string) bool {
 		value = strings.TrimPrefix(value, "file-service://")
 	}
 	return openAIImageFileIDPattern.MatchString(value)
-}
-
-func openAIImageModel(model string) string {
-	switch strings.ToLower(strings.TrimSpace(model)) {
-	case "gpt-image-2":
-		return "gpt-5-3"
-	case "gpt-image-2.5", "gpt-image-2.6":
-		// The web endpoint expects a conversation model, not an Image API ID.
-		// Its picture_v2 tool selects the image backend available to the account.
-		// Follow the current web default instead of pinning the legacy model.
-		return "auto"
-	}
-	return strings.TrimSpace(model)
 }
 
 func buildLegacyRequirementsToken(userAgent string, scripts []string, build string) string {

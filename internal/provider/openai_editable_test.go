@@ -36,7 +36,7 @@ func TestDecodeEditableInputsRejectsEmptyAndNonImage(t *testing.T) {
 	}
 }
 
-func TestExportEditableUsesConfiguredModelAndEffort(t *testing.T) {
+func TestExportEditableUsesAccountThinkingLaneAndEffort(t *testing.T) {
 	var prepare, conversation map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serveEditableUpstream(t, w, r, editableUpstreamState{
@@ -46,18 +46,35 @@ func TestExportEditableUsesConfiguredModelAndEffort(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	client := NewOpenAIImage(server.URL, server.Client(), nil, 5*time.Second)
-	client.EditableModel = "gpt-5-test"
 	client.EditableReasoningEffort = "high"
 	client.pollInterval = time.Millisecond
-	_, err := client.ExportEditable(context.Background(), accounts.Account{Token: "token"}, "ppt", "做一份说明", []OpenAIImageInput{{Name: "ref.png", MIME: "image/png", Data: onePixelPNG(t)}}, nil)
+	account := accounts.Account{Token: "token", Fields: map[string]any{"model_lanes": map[string]any{"thinking": "gpt-6-2-thinking"}}}
+	_, err := client.ExportEditable(context.Background(), account, "ppt", "做一份说明", []OpenAIImageInput{{Name: "ref.png", MIME: "image/png", Data: onePixelPNG(t)}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(prepare["model"]) != "gpt-5-test" || fmt.Sprint(prepare["thinking_effort"]) != "high" {
+	if fmt.Sprint(prepare["model"]) != "gpt-6-2-thinking" || fmt.Sprint(prepare["thinking_effort"]) != "high" {
 		t.Fatalf("prepare payload: %#v", prepare)
 	}
-	if fmt.Sprint(conversation["model"]) != "gpt-5-test" || fmt.Sprint(conversation["thinking_effort"]) != "high" {
+	if fmt.Sprint(conversation["model"]) != "gpt-6-2-thinking" || fmt.Sprint(conversation["thinking_effort"]) != "high" {
 		t.Fatalf("conversation payload: %#v", conversation)
+	}
+}
+
+func TestExportEditableRejectsAccountWithoutThinkingLane(t *testing.T) {
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	client := NewOpenAIImage(server.URL, server.Client(), nil, time.Second)
+	_, err := client.ExportEditable(context.Background(), accounts.Account{Token: "token"}, "ppt", "做一份说明", []OpenAIImageInput{{Name: "ref.png", MIME: "image/png", Data: onePixelPNG(t)}}, nil)
+	if err == nil || !strings.Contains(err.Error(), "thinking") {
+		t.Fatalf("expected missing thinking lane error, got %v", err)
+	}
+	if called {
+		t.Fatal("account without thinking lane reached upstream")
 	}
 }
 

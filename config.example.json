@@ -11,7 +11,6 @@
   "image_task_workers": 2,
   "image_task_queue_size": 64,
   "image_task_retention_hours": 24,
-  "editable_model": "gpt-5-5-thinking",
   "editable_reasoning_effort": "extended",
   "proxy": {
     "proxy_url": "",

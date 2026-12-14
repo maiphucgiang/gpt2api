@@ -73,6 +73,8 @@ func newExternalCredentialFixture(t *testing.T, owner string, expiry time.Time) 
 			_ = json.NewEncoder(w).Encode(map[string]any{"accounts": map[string]any{"workspace": map[string]any{"account": map[string]any{"account_id": "workspace", "plan_type": f.plan.Load()}, "entitlement": map[string]any{"has_active_subscription": f.plan.Load() == "plus", "expires_at": time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)}}}})
 		case "/backend-api/conversation/init":
 			_ = json.NewEncoder(w).Encode(map[string]any{"limits_progress": []any{map[string]any{"feature_name": "image_gen", "remaining": 9}}})
+		case "/backend-api/models":
+			_, _ = w.Write([]byte(`{"categories":[{"category":"gpt_6_reasoning_mini","model_lane":"thinking_mini","default_model":"gpt-6-t-mini"}],"versions":[{"id":"6","enabled":true,"slugs":["gpt-6","gpt-6-t-mini"],"intelligence_presets":[{"id":0,"title":"即时","model_slug":"gpt-6","lane":"instant","preset_type":"available"}]}]}`))
 		default:
 			t.Error("unexpected endpoint", r.URL.Path)
 			http.NotFound(w, r)

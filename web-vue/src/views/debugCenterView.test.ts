@@ -25,7 +25,7 @@ describe("debug center helpers", () => {
   });
 
   it("hides invalid web chat thinking effort options", () => {
-    for (const model of ["auto", "gpt-5", "gpt-5-5", "gpt-5-6"]) {
+    for (const model of ["auto", "thinking", "thinking-mini", "pro"]) {
       const values = debugChatReasoningEffortOptions(model).map((option) => option.value);
       expect(values).toEqual([""]);
       expect(values).not.toContain("low");

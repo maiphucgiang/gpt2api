@@ -59,7 +59,6 @@ type Config struct {
 	ImageTaskRetention      time.Duration
 	ImageRetentionDays      int
 	ImageCleanupInterval    time.Duration
-	EditableModel           string
 	EditableReasoningEffort string
 }
 
@@ -196,7 +195,6 @@ func Load(root string) (Config, error) {
 		ImageTaskRetention:      time.Duration(min(720, max(1, envInt("GO_IMAGE_TASK_RETENTION_HOURS", 24)))) * time.Hour,
 		ImageRetentionDays:      imageRetentionDays,
 		ImageCleanupInterval:    time.Duration(imageCleanupIntervalSeconds) * time.Second,
-		EditableModel:           env("GO_EDITABLE_MODEL", "gpt-5-5-thinking"),
 		EditableReasoningEffort: env("GO_EDITABLE_REASONING_EFFORT", "extended"),
 	}
 
@@ -319,11 +317,6 @@ func applyFileConfig(cfg *Config, values map[string]any) {
 	if !envSet("GO_IMAGE_TASK_RETENTION_HOURS") {
 		if value, ok := fileInt(values, "image_task_retention_hours"); ok {
 			cfg.ImageTaskRetention = time.Duration(clampInt(value, 1, 720)) * time.Hour
-		}
-	}
-	if !envSet("GO_EDITABLE_MODEL") {
-		if value := firstString(values, "editable_model"); value != "" {
-			cfg.EditableModel = value
 		}
 	}
 	if !envSet("GO_EDITABLE_REASONING_EFFORT") {

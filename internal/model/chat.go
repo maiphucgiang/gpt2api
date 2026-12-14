@@ -29,17 +29,9 @@ func ResolveChat(id string) (ChatRoute, bool) {
 func isOpenAIChatModel(id string) bool {
 	switch strings.TrimSpace(id) {
 	case "auto",
-		"gpt-5",
-		"gpt-5-1",
-		"gpt-5-2",
-		"gpt-5-3",
-		"gpt-5-3-mini",
-		"gpt-5-5",
-		"gpt-5-6",
-		"gpt-5-6-sol",
-		"gpt-5-6-terra",
-		"gpt-5-6-luna",
-		"gpt-5-mini":
+		"thinking",
+		"thinking-mini",
+		"pro":
 		return true
 	default:
 		return false

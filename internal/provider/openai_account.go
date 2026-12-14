@@ -199,6 +199,19 @@ func (c *OpenAIAccountClient) fetchUserInfo(ctx context.Context, accessToken str
 	for key, value := range subscriptionFields(defaultAccount, account) {
 		fields[key] = value
 	}
+	models, modelsErr := c.getJSON(ctx, http.MethodGet, "/backend-api/models", accessToken, account, nil)
+	if modelsErr != nil {
+		fields["model_lanes_error"] = modelsErr.Error()
+		return fields, nil
+	}
+	lanes := parseModelLanes(models)
+	if len(lanes) == 0 {
+		fields["model_lanes_error"] = "models response has no lanes"
+		return fields, nil
+	}
+	fields["model_lanes"] = map[string]string(lanes)
+	fields["model_lanes_checked_at"] = time.Now().UTC().Format(time.RFC3339)
+	fields["model_lanes_error"] = ""
 	return fields, nil
 }
 

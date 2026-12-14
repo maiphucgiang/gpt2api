@@ -40,16 +40,18 @@ func TestGPTImage25Endpoints(t *testing.T) {
 		references    int
 		multipart     bool
 		stream        bool
+		modelLanes    map[string]any
 	}{
-		{"generation_url", "/v1/images/generations", "gpt-image-2.5", "auto", "url", 2, 0, false, false},
-		{"generation_26", "/v1/images/generations", "gpt-image-2.6", "auto", "url", 1, 0, false, false},
-		{"generation_base64", "/v1/images/generations", "gpt-image-2.5", "auto", "b64_json", 1, 0, false, false},
-		{"edit_json", "/v1/images/edits", "gpt-image-2.5", "auto", "url", 1, 2, false, false},
-		{"edit_multipart", "/v1/images/edits", "gpt-image-2.5", "auto", "url", 1, 1, true, false},
-		{"chat_text", "/v1/chat/completions", "gpt-image-2.5", "auto", "", 1, 0, false, false},
-		{"chat_reference", "/v1/chat/completions", "gpt-image-2.5", "auto", "", 1, 1, false, false},
-		{"chat_stream", "/v1/chat/completions", "gpt-image-2.5", "auto", "", 1, 0, false, true},
-		{"legacy_generation", "/v1/images/generations", "gpt-image-2", "gpt-5-3", "url", 1, 0, false, false},
+		{"generation_url", "/v1/images/generations", "gpt-image-2.5", "auto", "url", 2, 0, false, false, nil},
+		{"generation_26", "/v1/images/generations", "gpt-image-2.6", "auto", "url", 1, 0, false, false, nil},
+		{"generation_base64", "/v1/images/generations", "gpt-image-2.5", "auto", "b64_json", 1, 0, false, false, nil},
+		{"edit_json", "/v1/images/edits", "gpt-image-2.5", "auto", "url", 1, 2, false, false, nil},
+		{"edit_multipart", "/v1/images/edits", "gpt-image-2.5", "auto", "url", 1, 1, true, false, nil},
+		{"chat_text", "/v1/chat/completions", "gpt-image-2.5", "auto", "", 1, 0, false, false, nil},
+		{"chat_reference", "/v1/chat/completions", "gpt-image-2.5", "auto", "", 1, 1, false, false, nil},
+		{"chat_stream", "/v1/chat/completions", "gpt-image-2.5", "auto", "", 1, 0, false, true, nil},
+		{"legacy_generation", "/v1/images/generations", "gpt-image-2", "auto", "url", 1, 0, false, false, nil},
+		{"instant_lane_generation", "/v1/images/generations", "gpt-image-2.5", "gpt-6-2-instant", "url", 1, 0, false, false, map[string]any{"auto": "gpt-6-2-instant"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const generatedID = "file_00000000999999999999999999999999"
@@ -144,8 +146,12 @@ func TestGPTImage25Endpoints(t *testing.T) {
 			cfg.ImageDataDir = filepath.Join(root, "images")
 			server := New(cfg)
 			server.openAIImage = provider.NewOpenAIImage(upstream.URL, upstream.Client(), nil, 5*time.Second)
+			account := map[string]any{"access_token": "jwt.header.payload", "source_type": "chatgpt_web", "pool": "basic"}
+			if tc.modelLanes != nil {
+				account["model_lanes"] = tc.modelLanes
+			}
 			if _, _, _, err := server.store.AddAccounts(nil, []map[string]any{
-				{"access_token": "jwt.header.payload", "source_type": "chatgpt_web", "pool": "basic"},
+				account,
 				{"access_token": "foreign-token", "credential_provider": "unsupported", "source_type": "external", "pool": "super"},
 			}); err != nil {
 				t.Fatal(err)

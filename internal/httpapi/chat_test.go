@@ -46,12 +46,12 @@ func chatUpstream(t *testing.T, rejectFirst bool) *httptest.Server {
 
 func TestGPTChatCompatibilityAndSingleSuccessFeedback(t *testing.T) {
 	for _, tc := range []struct{ name, path, body string }{
-		{"chat", "/v1/chat/completions", `{"model":"gpt-5","messages":[{"role":"user","content":"hi"}]}`},
-		{"chat_stream", "/v1/chat/completions", `{"model":"gpt-5","stream":true,"messages":[{"role":"user","content":"hi"}]}`},
-		{"responses", "/v1/responses", `{"model":"gpt-5","input":"hi"}`},
-		{"responses_stream", "/v1/responses", `{"model":"gpt-5","stream":true,"input":"hi"}`},
-		{"messages", "/v1/messages", `{"model":"gpt-5","messages":[{"role":"user","content":"hi"}]}`},
-		{"messages_stream", "/v1/messages", `{"model":"gpt-5","stream":true,"messages":[{"role":"user","content":"hi"}]}`},
+		{"chat", "/v1/chat/completions", `{"model":"auto","messages":[{"role":"user","content":"hi"}]}`},
+		{"chat_stream", "/v1/chat/completions", `{"model":"auto","stream":true,"messages":[{"role":"user","content":"hi"}]}`},
+		{"responses", "/v1/responses", `{"model":"auto","input":"hi"}`},
+		{"responses_stream", "/v1/responses", `{"model":"auto","stream":true,"input":"hi"}`},
+		{"messages", "/v1/messages", `{"model":"auto","messages":[{"role":"user","content":"hi"}]}`},
+		{"messages_stream", "/v1/messages", `{"model":"auto","stream":true,"messages":[{"role":"user","content":"hi"}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := chatUpstream(t, false)
@@ -116,6 +116,9 @@ func TestGPTChatOmitsThinkingEffort(t *testing.T) {
 	if _, ok := conversation["thinking_effort"]; ok {
 		t.Fatalf("web chat sent thinking_effort: %#v", conversation["thinking_effort"])
 	}
+	if conversation["model"] != "auto" {
+		t.Fatalf("web chat sent model: %#v", conversation["model"])
+	}
 }
 
 func TestGPTChatRejectsImageContent(t *testing.T) {
@@ -126,7 +129,7 @@ func TestGPTChatRejectsImageContent(t *testing.T) {
 	defer upstream.Close()
 	server := New(chatTestConfig(t, upstream.URL))
 	t.Cleanup(func() { _ = server.Close() })
-	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-5","messages":[{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"https://example.test/a.png"}}]}]}`))
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"auto","messages":[{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"https://example.test/a.png"}}]}]}`))
 	request.Header.Set("Authorization", "Bearer api-secret")
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
@@ -150,7 +153,7 @@ func TestGPTChatRetryCountsEachAccountOnce(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-5","messages":[{"role":"user","content":"hi"}]}`))
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"auto","messages":[{"role":"user","content":"hi"}]}`))
 	request.Header.Set("Authorization", "Bearer api-secret")
 	response := httptest.NewRecorder()
 	server.Handler().ServeHTTP(response, request)

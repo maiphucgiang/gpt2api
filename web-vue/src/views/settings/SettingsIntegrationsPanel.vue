@@ -121,7 +121,7 @@ const serviceBaseUrl = computed(() => window.location.origin)
 const openAIBaseUrl = computed(() => `${serviceBaseUrl.value.replace(/\/$/, '')}/v1`)
 const currentApiKey = computed(() => getAuthToken() || '<当前密钥>')
 const { chatModels, imageModels, imageEditModels, loadModelCatalog } = useModelCatalog(() => props.settings)
-const primaryChatModel = computed(() => chatModels.value.find(model => model !== 'auto') || chatModels.value[0] || 'gpt-5-mini')
+const primaryChatModel = computed(() => chatModels.value.find(model => model !== 'auto') || chatModels.value[0] || 'auto')
 const primaryImageModel = computed(() => imageModels.value[0] || 'gpt-image-2')
 const primaryImageEditModel = computed(() => imageEditModels.value[0] || primaryImageModel.value)
 const accessItems = computed(() => [

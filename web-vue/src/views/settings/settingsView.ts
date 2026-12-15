@@ -259,7 +259,7 @@ export function buildApiDocItems(
 ): SettingsApiDocItem[] {
   const cleanServiceBaseUrl = String(serviceBaseUrl || '').replace(/\/$/, '')
   const openAIBaseUrl = `${cleanServiceBaseUrl}/v1`
-  const chatModel = models.chat || 'gpt-5-mini'
+  const chatModel = models.chat || 'auto'
   const imageModel = models.image || 'gpt-image-2'
   const imageEditModel = models.imageEdit || imageModel
   return [

@@ -19,6 +19,7 @@ import { useAccountPageLifecycleRuntime } from './accountPageLifecycleRuntime'
 import { useAccountProxyRuntime } from './accountProxyRuntime'
 import { useAccountSelectionRuntime } from './accountSelectionRuntime'
 import { checkoutFinalLinkUrl, statusCategory, type AccountStatusFilter } from './viewUtils'
+import { buildAccountDisplayRows, isWorkspaceAccount } from './workspaceDisplay'
 
 type AccountsViewMode = 'list' | 'cards'
 type AccountListStatusFilter = AccountStatusFilter | 'valid_checkout'
@@ -87,13 +88,15 @@ export function useAccountsPage() {
       setError('加载失败', error)
     },
   })
-  const filteredAccounts = computed(() => accounts.value)
+  const accountDisplayRows = computed(() => buildAccountDisplayRows(accounts.value))
+  const filteredAccounts = computed(() => accountDisplayRows.value.map((row) => row.account))
 
   const currentPage = accountListQuery.currentPage
   const accountListTotal = accountListQuery.total
   const pageCount = accountListQuery.pageCount
 
-  const pagedAccounts = computed(() => accounts.value)
+  const pagedAccountRows = computed(() => accountDisplayRows.value)
+  const pagedAccounts = computed(() => pagedAccountRows.value.map((row) => row.account))
 
   const statusFilterOptions = [
     { label: '全部状态', value: 'all' },
@@ -115,7 +118,7 @@ export function useAccountsPage() {
 
   const abnormalAccountIds = computed(() => (
     accounts.value
-      .filter((item) => statusCategory(item) === 'abnormal')
+      .filter((item) => !isWorkspaceAccount(item) && statusCategory(item) === 'abnormal')
       .map((item) => item.id)
   ))
 
@@ -283,7 +286,7 @@ export function useAccountsPage() {
     }
 
     const selected = new Set(selectedIds.value)
-    const targetAccounts = accounts.value.filter((item) => selected.has(item.id) && !item.is_demo)
+    const targetAccounts = accounts.value.filter((item) => selected.has(item.id) && !item.is_demo && !isWorkspaceAccount(item))
     if (!targetAccounts.length) {
       toast.warning('请先选择 OpenAI 账号')
       return
@@ -490,6 +493,7 @@ export function useAccountsPage() {
     accountStatusOptions,
     form,
     filteredAccounts,
+    pagedAccountRows,
     pagedAccounts,
     setViewMode,
     isSelected,

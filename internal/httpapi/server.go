@@ -107,9 +107,6 @@ func New(cfg config.Config) *Server {
 		agentIdentityStore: agentidentity.NewStore(cfg.DataDir, cfg.OpenAIAgentRegisterURL, requestClient),
 		monitor:            newRuntimeMonitor(), registerStore: registerruntime.New(cfg.RegisterPath), registerRuntime: registerruntime.NewRuntime(),
 	}
-	if model := strings.TrimSpace(cfg.EditableModel); model != "" {
-		server.openAIImage.EditableModel = model
-	}
 	if effort := strings.TrimSpace(cfg.EditableReasoningEffort); effort != "" {
 		server.openAIImage.EditableReasoningEffort = effort
 	}
@@ -205,6 +202,9 @@ func (s *Server) acquireImageSlot(ctx context.Context, r *http.Request) (func(),
 // token remain available for the normal AT refresh flow, and the setting is
 // checked on every event so changes take effect without restarting the server.
 func (s *Server) maybeAutoRemoveInvalidAccount(account accounts.Account) {
+	if isWorkspaceAccount(account.Fields) {
+		return
+	}
 	if strings.TrimSpace(account.Token) == "" ||
 		strings.TrimSpace(stringValue(account.Fields["refresh_token"])) != "" ||
 		(strings.TrimSpace(stringValue(account.Fields["login_password"])) != "" &&
@@ -1178,10 +1178,50 @@ func (s *Server) cleanupImportedAbnormalAccounts(w http.ResponseWriter, r *http.
 	}
 	removed := 0
 	if body.Remove && len(abnormalTokens) > 0 {
-		removed, _, err = s.store.DeleteAccounts(abnormalTokens)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
-			return
+		abnormalSet := make(map[string]struct{}, len(abnormalTokens))
+		for _, token := range abnormalTokens {
+			abnormalSet[token] = struct{}{}
+		}
+		deleteSet := make(map[string]struct{}, len(abnormalTokens))
+		for _, item := range items {
+			token := accountToken(item)
+			if _, ok := abnormalSet[token]; !ok || isWorkspaceAccount(item) {
+				continue
+			}
+			deleteSet[token] = struct{}{}
+			parentID := store.AccountID(item)
+			for _, candidate := range items {
+				if isWorkspaceAccount(candidate) && stringValue(candidate["workspace_parent_id"]) == parentID {
+					deleteSet[accountToken(candidate)] = struct{}{}
+				}
+			}
+		}
+		for _, item := range items {
+			token := accountToken(item)
+			if _, ok := abnormalSet[token]; !ok || !isWorkspaceAccount(item) {
+				continue
+			}
+			if _, deleting := deleteSet[token]; deleting {
+				continue
+			}
+			if _, _, err := s.store.UpdateAccount(token, map[string]any{"enabled": false, "status": "禁用"}); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
+				return
+			}
+		}
+		deleteTokens := make([]string, 0, len(deleteSet))
+		for _, item := range items {
+			token := accountToken(item)
+			if _, ok := deleteSet[token]; ok {
+				deleteTokens = append(deleteTokens, token)
+			}
+		}
+		if len(deleteTokens) > 0 {
+			removed, _, err = s.store.DeleteAccounts(deleteTokens)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
+				return
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1209,15 +1249,61 @@ func (s *Server) deleteAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tokens, missing := resolveAccountRefTokens(items, body.Tokens)
-	removed, items, err := s.store.DeleteAccounts(tokens)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
-		return
+	itemByToken := make(map[string]map[string]any, len(items))
+	for _, item := range items {
+		itemByToken[accountToken(item)] = item
+	}
+	deleteSet := make(map[string]struct{}, len(tokens))
+	for _, token := range tokens {
+		item := itemByToken[token]
+		if item == nil || isWorkspaceAccount(item) {
+			continue
+		}
+		deleteSet[token] = struct{}{}
+		parentID := store.AccountID(item)
+		for _, candidate := range items {
+			if isWorkspaceAccount(candidate) && stringValue(candidate["workspace_parent_id"]) == parentID {
+				deleteSet[accountToken(candidate)] = struct{}{}
+			}
+		}
+	}
+	deleteTokens := make([]string, 0, len(deleteSet))
+	for _, item := range items {
+		token := accountToken(item)
+		if _, ok := deleteSet[token]; ok {
+			deleteTokens = append(deleteTokens, token)
+		}
+	}
+	removed := 0
+	if len(deleteTokens) > 0 {
+		removed, items, err = s.store.DeleteAccounts(deleteTokens)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
+			return
+		}
+	}
+	disabled := make([]string, 0)
+	for _, token := range tokens {
+		item := itemByToken[token]
+		if item == nil || !isWorkspaceAccount(item) {
+			continue
+		}
+		if _, deleting := deleteSet[token]; deleting {
+			continue
+		}
+		updated, latest, err := s.store.UpdateAccount(token, map[string]any{"enabled": false, "status": "禁用"})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
+			return
+		}
+		items = latest
+		disabled = append(disabled, store.AccountID(updated))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"removed": removed,
-		"errors":  missing,
-		"items":   accountsForAPI(items),
+		"removed":  removed,
+		"disabled": disabled,
+		"errors":   missing,
+		"items":    accountsForAPI(items),
 	})
 }
 

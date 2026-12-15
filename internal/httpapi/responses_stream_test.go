@@ -94,7 +94,7 @@ func TestResponsesDeliversDeltaBeforeUpstreamFinishes(t *testing.T) {
 	defer app.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	request, _ := http.NewRequestWithContext(ctx, http.MethodPost, app.URL+"/v1/responses", strings.NewReader(`{"model":"gpt-5","stream":true,"input":[{"role":"user","content":[{"type":"input_text","text":"hello"}]}]}`))
+	request, _ := http.NewRequestWithContext(ctx, http.MethodPost, app.URL+"/v1/responses", strings.NewReader(`{"model":"auto","stream":true,"input":[{"role":"user","content":[{"type":"input_text","text":"hello"}]}]}`))
 	request.Header.Set("Authorization", "Bearer api-secret")
 	response, err := app.Client().Do(request)
 	if err != nil {
@@ -154,7 +154,7 @@ func TestResponsesCancellationReachesUpstream(t *testing.T) {
 	defer app.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	request, _ := http.NewRequestWithContext(ctx, http.MethodPost, app.URL+"/v1/responses", strings.NewReader(`{"model":"gpt-5","input":"hello","stream":true}`))
+	request, _ := http.NewRequestWithContext(ctx, http.MethodPost, app.URL+"/v1/responses", strings.NewReader(`{"model":"auto","input":"hello","stream":true}`))
 	request.Header.Set("Authorization", "Bearer api-secret")
 	response, err := app.Client().Do(request)
 	if err != nil {
@@ -185,7 +185,7 @@ func TestResponsesUpstreamFailureNeverEmitsCompleted(t *testing.T) {
 				}
 			})
 			server := responseFixtureServer(t, upstream.URL)
-			response := imageTaskRequest(server, http.MethodPost, "/v1/responses", "api-secret", strings.NewReader(`{"model":"gpt-5","input":"hello","stream":true}`))
+			response := imageTaskRequest(server, http.MethodPost, "/v1/responses", "api-secret", strings.NewReader(`{"model":"auto","input":"hello","stream":true}`))
 			body := response.Body.String()
 			if !strings.Contains(body, "response.failed") || strings.Contains(body, "response.completed") {
 				t.Fatalf("failed stream marked completed: %s", body)
@@ -237,7 +237,7 @@ func TestResponsesRejectsUnsupportedCapabilitiesBeforeStreaming(t *testing.T) {
 	server := New(adminTestConfig(t.TempDir()))
 	defer server.Close()
 	for _, extra := range []string{`"tools":[{"type":"function","name":"lookup"}]`, `"previous_response_id":"resp_old"`, `"store":true`, `"text":{"format":{"type":"json_schema"}}`} {
-		body := `{"model":"gpt-5","input":"hi","stream":true,` + extra + `}`
+		body := `{"model":"auto","input":"hi","stream":true,` + extra + `}`
 		response := imageTaskRequest(server, http.MethodPost, "/v1/responses", "api-secret", strings.NewReader(body))
 		if response.Code != 400 || strings.Contains(response.Body.String(), "response.created") {
 			t.Fatalf("unsupported option was silently ignored: %s", extra)

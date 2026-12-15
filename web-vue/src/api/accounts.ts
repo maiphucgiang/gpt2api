@@ -6,8 +6,21 @@ export type AccountBackendStatus = '正常' | '限流' | '异常' | '禁用'
 export type AccountStatusCategory = 'normal' | 'limited' | 'abnormal' | 'disabled'
 export type CheckoutLinkStatus = 'ready' | 'failed' | 'pending' | 'processing' | ''
 
+export interface AccountWorkspace {
+  account_id: string
+  plan_type?: string | null
+  name?: string | null
+  account_user_role?: string | null
+}
+
 export interface Account {
   id: string
+  account_id?: string
+  workspace_parent_id?: string
+  workspaces?: AccountWorkspace[]
+  workspace_sync_error?: string
+  workspace_token_error?: string
+  workspace_switchback_pending?: string
   access_token?: string
   has_access_token?: boolean
   token_preview?: string
@@ -434,6 +447,22 @@ function optionalBoolean(value: unknown): boolean | undefined {
   return undefined
 }
 
+function mapAccountWorkspaces(value: unknown): AccountWorkspace[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((raw) => {
+    if (!raw || typeof raw !== 'object') return []
+    const source = raw as Record<string, unknown>
+    const accountId = cleanString(source.account_id)
+    if (!accountId) return []
+    return [{
+      account_id: accountId,
+      plan_type: cleanString(source.plan_type),
+      name: cleanString(source.name),
+      account_user_role: cleanString(source.account_user_role),
+    }]
+  })
+}
+
 function mapBackendAccount(item: BackendAccount, index: number, usedIds: Set<string>): Account {
   const accessToken = cleanString(item.access_token || item.accessToken)
   const tokenPreview = cleanString(item.token_preview)
@@ -472,6 +501,12 @@ function mapBackendAccount(item: BackendAccount, index: number, usedIds: Set<str
     user_id: userId,
     login_password: cleanString(item.login_password),
     two_factor_secret: cleanString(item.two_factor_secret),
+    account_id: cleanString(item.account_id),
+    workspace_parent_id: cleanString(item.workspace_parent_id),
+    workspaces: mapAccountWorkspaces(item.workspaces),
+    workspace_sync_error: cleanString(item.workspace_sync_error),
+    workspace_token_error: cleanString(item.workspace_token_error),
+    workspace_switchback_pending: cleanString(item.workspace_switchback_pending),
     type,
     source_type: sourceType,
     credential_owner: cleanString(item.credential_owner),

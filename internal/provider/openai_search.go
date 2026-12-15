@@ -13,11 +13,12 @@ import (
 	"time"
 
 	"github.com/maiphucgiang/gpt2api/internal/accounts"
+	"github.com/maiphucgiang/gpt2api/internal/model"
 	"github.com/maiphucgiang/gpt2api/internal/protocol"
 )
 
 // OpenAISearchModel is the catalog slug used by the ChatGPT Web search flow.
-const OpenAISearchModel = "gpt-5-5"
+const OpenAISearchModel = "auto"
 
 const (
 	openAISearchParentMessageID     = "client-created-root"
@@ -58,7 +59,7 @@ type OpenAISearchResult struct {
 	ImageGroups    []OpenAISearchImageGroup
 }
 
-func (c *OpenAIChat) Search(ctx context.Context, account accounts.Account, prompt, model string) (OpenAISearchResult, error) {
+func (c *OpenAIChat) Search(ctx context.Context, account accounts.Account, prompt, modelID string) (OpenAISearchResult, error) {
 	if c == nil || c.Image == nil {
 		return OpenAISearchResult{}, fmt.Errorf("OpenAI chat provider is not configured")
 	}
@@ -66,9 +67,13 @@ func (c *OpenAIChat) Search(ctx context.Context, account accounts.Account, promp
 	if prompt == "" {
 		return OpenAISearchResult{}, fmt.Errorf("prompt is required")
 	}
-	model = strings.TrimSpace(model)
-	if model == "" {
-		model = OpenAISearchModel
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		modelID = OpenAISearchModel
+	}
+	upstreamModel, ok := model.UpstreamModelForAccount(account.Fields, modelID)
+	if !ok {
+		return OpenAISearchResult{}, fmt.Errorf("account has no %s lane", modelID)
 	}
 	scripts, build, err := c.Image.bootstrap(ctx, account)
 	if err != nil {
@@ -78,11 +83,11 @@ func (c *OpenAIChat) Search(ctx context.Context, account accounts.Account, promp
 	if err != nil {
 		return OpenAISearchResult{}, err
 	}
-	conduit, err := c.prepareSearch(ctx, account, requirements, prompt, model)
+	conduit, err := c.prepareSearch(ctx, account, requirements, prompt, upstreamModel)
 	if err != nil {
 		return OpenAISearchResult{}, err
 	}
-	conversationID, err := c.startSearch(ctx, account, requirements, conduit, prompt, model)
+	conversationID, err := c.startSearch(ctx, account, requirements, conduit, prompt, upstreamModel)
 	if err != nil {
 		return OpenAISearchResult{}, err
 	}

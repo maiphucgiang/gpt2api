@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -171,10 +172,11 @@ func (c *OpenAIAccountClient) fetchUserInfo(ctx context.Context, accessToken str
 	if err != nil {
 		return nil, err
 	}
-	defaultAccount, err := c.getDefaultAccount(ctx, accessToken, account)
+	check, err := c.getAccountsCheck(ctx, accessToken, account)
 	if err != nil {
 		return nil, err
 	}
+	defaultAccount := defaultAccountFromCheck(check, account)
 	limits, _ := init["limits_progress"].([]any)
 	quota, restoreAt, unknown := extractImageQuota(limits)
 	planType := strings.ToLower(aiString(defaultAccount, "plan_type"))
@@ -195,10 +197,24 @@ func (c *OpenAIAccountClient) fetchUserInfo(ctx context.Context, accessToken str
 		"default_model_slug":  init["default_model_slug"],
 		"restore_at":          restoreAt,
 		"status":              status,
+		"workspaces":          accountWorkspaces(check),
 	}
 	for key, value := range subscriptionFields(defaultAccount, account) {
 		fields[key] = value
 	}
+	models, modelsErr := c.getJSON(ctx, http.MethodGet, "/backend-api/models", accessToken, account, nil)
+	if modelsErr != nil {
+		fields["model_lanes_error"] = modelsErr.Error()
+		return fields, nil
+	}
+	lanes := parseModelLanes(models)
+	if len(lanes) == 0 {
+		fields["model_lanes_error"] = "models response has no lanes"
+		return fields, nil
+	}
+	fields["model_lanes"] = map[string]string(lanes)
+	fields["model_lanes_checked_at"] = time.Now().UTC().Format(time.RFC3339)
+	fields["model_lanes_error"] = ""
 	return fields, nil
 }
 
@@ -212,11 +228,19 @@ func (c *OpenAIAccountClient) getConversationInit(ctx context.Context, token str
 	})
 }
 
+func (c *OpenAIAccountClient) getAccountsCheck(ctx context.Context, token string, account map[string]any) (map[string]any, error) {
+	return c.getJSON(ctx, http.MethodGet, "/backend-api/accounts/check/v4-2023-04-27?timezone_offset_min=-480", token, account, nil)
+}
+
 func (c *OpenAIAccountClient) getDefaultAccount(ctx context.Context, token string, account map[string]any) (map[string]any, error) {
-	value, err := c.getJSON(ctx, http.MethodGet, "/backend-api/accounts/check/v4-2023-04-27?timezone_offset_min=-480", token, account, nil)
+	value, err := c.getAccountsCheck(ctx, token, account)
 	if err != nil {
 		return nil, err
 	}
+	return defaultAccountFromCheck(value, account), nil
+}
+
+func defaultAccountFromCheck(value map[string]any, account map[string]any) map[string]any {
 	accounts, _ := value["accounts"].(map[string]any)
 	_, workspace := accountpolicy.Identity(account)
 	for key, raw := range accounts {
@@ -225,7 +249,7 @@ func (c *OpenAIAccountClient) getDefaultAccount(ctx context.Context, token strin
 		id := aiString(candidate, "account_id", "id")
 		if candidate != nil && workspace != "" && (key == workspace || id == workspace) {
 			candidate["entitlement"] = wrapper["entitlement"]
-			return candidate, nil
+			return candidate
 		}
 	}
 	defaultValue, _ := accounts["default"].(map[string]any)
@@ -234,10 +258,43 @@ func (c *OpenAIAccountClient) getDefaultAccount(ctx context.Context, token strin
 		result = map[string]any{}
 	}
 	if workspace != "" && aiString(result, "account_id", "id") != workspace {
-		return map[string]any{}, nil
+		return map[string]any{}
 	}
 	result["entitlement"] = defaultValue["entitlement"]
-	return result, nil
+	return result
+}
+
+func accountWorkspaces(value map[string]any) []any {
+	accounts, _ := value["accounts"].(map[string]any)
+	workspaces := make([]any, 0, len(accounts))
+	for key, raw := range accounts {
+		if key == "default" {
+			continue
+		}
+		wrapper, _ := raw.(map[string]any)
+		if !boolValue(wrapper["can_access_with_session"]) {
+			continue
+		}
+		candidate, _ := wrapper["account"].(map[string]any)
+		if candidate == nil || boolValue(candidate["is_deactivated"]) {
+			continue
+		}
+		workspaces = append(workspaces, map[string]any{
+			"account_id":        aiString(candidate, "account_id", "id"),
+			"plan_type":         candidate["plan_type"],
+			"name":              candidate["name"],
+			"account_user_role": candidate["account_user_role"],
+		})
+	}
+	sort.Slice(workspaces, func(i, j int) bool {
+		return workspaceAccountID(workspaces[i]) < workspaceAccountID(workspaces[j])
+	})
+	return workspaces
+}
+
+func workspaceAccountID(raw any) string {
+	workspace, _ := raw.(map[string]any)
+	return stringValue(workspace["account_id"])
 }
 
 func (c *OpenAIAccountClient) getJSON(ctx context.Context, method, path, token string, account map[string]any, body any) (map[string]any, error) {

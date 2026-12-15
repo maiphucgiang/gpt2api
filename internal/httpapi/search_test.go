@@ -17,6 +17,7 @@ type searchUpstreamRecorder struct {
 	prepare      map[string]any
 	conversation map[string]any
 	called       []string
+	auth         string
 }
 
 func searchUpstream(t *testing.T, conversation any, recorder *searchUpstreamRecorder) *httptest.Server {
@@ -44,6 +45,7 @@ func searchUpstream(t *testing.T, conversation any, recorder *searchUpstreamReco
 			if recorder != nil {
 				recorder.mu.Lock()
 				recorder.prepare = body
+				recorder.auth = r.Header.Get("Authorization")
 				recorder.mu.Unlock()
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"conduit_token": "conduit"})
@@ -102,7 +104,7 @@ func TestSearchAPIEnablesUpstreamSearchAndReturnsRealSources(t *testing.T) {
 	answer := "Rust 1.80 is out\ue200cite\ue202search0\ue201.\ue200image_group\ue202{\"query\":[\"rust logo\"]}\ue201"
 	upstream := searchUpstream(t, searchConversationDocument(answer, map[string]any{
 		"metadata": map[string]any{
-			"model_slug": "gpt-5-5",
+			"model_slug": "auto",
 			"content_references": []any{
 				map[string]any{"title": "Rust Blog", "url": "https://blog.rust-lang.org/2024/", "snippet": "Rust 1.80", "type": "webpage"},
 			},
@@ -129,7 +131,7 @@ func TestSearchAPIEnablesUpstreamSearchAndReturnsRealSources(t *testing.T) {
 	if payload["conversation_id"] != "conversation-search" {
 		t.Fatalf("conversation_id: %#v", payload["conversation_id"])
 	}
-	if payload["model"] != "gpt-5-5" {
+	if payload["model"] != "auto" {
 		t.Fatalf("model: %#v", payload["model"])
 	}
 	if payload["status"] != "finished_successfully" {
@@ -248,4 +250,68 @@ func TestOpenAISearchAPIResponseOmitsEmptySessionAndImageGroups(t *testing.T) {
 	if sources == nil {
 		t.Fatal("sources must be an empty list, not omitted")
 	}
+}
+
+func TestSearchAPIUsesAccountAutoLane(t *testing.T) {
+	recorder := &searchUpstreamRecorder{}
+	upstream := searchUpstream(t, searchConversationDocument("done", map[string]any{
+		"metadata": map[string]any{"model_slug": "gpt-6-2-instant"},
+	}), recorder)
+	defer upstream.Close()
+	server := New(chatTestConfig(t, upstream.URL))
+	t.Cleanup(func() { _ = server.Close() })
+	if _, _, _, err := server.store.AddAccounts(nil, []map[string]any{
+		{"id": "instant", "access_token": "instant-token", "source_type": "chatgpt_web", "model_lanes": map[string]any{"auto": "gpt-6-2-instant"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	response := searchAPIRequest(server, `{"prompt":"latest rust release"}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("response: %d %s", response.Code, response.Body.String())
+	}
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	if recorder.prepare["model"] != "gpt-6-2-instant" || recorder.conversation["model"] != "gpt-6-2-instant" {
+		t.Fatalf("upstream model not resolved from auto lane: prepare=%#v conversation=%#v", recorder.prepare["model"], recorder.conversation["model"])
+	}
+	if recorder.auth != "Bearer instant-token" {
+		t.Fatalf("unexpected upstream auth: %q", recorder.auth)
+	}
+}
+
+func TestSearchAPISelectsAccountSupportingRequestedLane(t *testing.T) {
+	recorder := &searchUpstreamRecorder{}
+	upstream := searchUpstream(t, searchConversationDocument("done", map[string]any{
+		"metadata": map[string]any{"model_slug": "gpt-6-2-thinking"},
+	}), recorder)
+	defer upstream.Close()
+	server := New(chatTestConfig(t, upstream.URL))
+	t.Cleanup(func() { _ = server.Close() })
+	if _, _, _, err := server.store.AddAccounts(nil, []map[string]any{
+		{"id": "paid", "access_token": "paid-token", "source_type": "chatgpt_web", "model_lanes": map[string]any{"auto": "gpt-6-2-instant", "thinking": "gpt-6-2-thinking"}},
+		{"id": "legacy", "access_token": "legacy-token", "source_type": "chatgpt_web"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	response := searchAPIRequest(server, `{"prompt":"latest rust release","model":"thinking"}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("response: %d %s", response.Code, response.Body.String())
+	}
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	if recorder.prepare["model"] != "gpt-6-2-thinking" || recorder.conversation["model"] != "gpt-6-2-thinking" {
+		t.Fatalf("requested lane model not resolved: prepare=%#v conversation=%#v", recorder.prepare["model"], recorder.conversation["model"])
+	}
+	if recorder.auth != "Bearer paid-token" {
+		t.Fatalf("legacy account selected for thinking lane: %q", recorder.auth)
+	}
+}
+
+func searchAPIRequest(server *Server, body string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, "/v1/search", strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer api-secret")
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	return response
 }

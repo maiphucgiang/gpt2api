@@ -3,10 +3,31 @@ package model
 import "testing"
 
 func TestCatalogContainsCoreModels(t *testing.T) {
+	expected := []struct {
+		id         string
+		name       string
+		ownedBy    string
+		capability Capability
+	}{
+		{"auto", "Auto", "openai", Chat},
+		{"thinking", "Thinking", "openai", Chat},
+		{"thinking-mini", "Thinking Mini", "openai", Chat},
+		{"pro", "Pro", "openai", Chat},
+		{"gpt-image-2", "GPT Image 2", "openai-compatible", Image},
+		{"gpt-image-2.5", "GPT Image 2.5", "openai-compatible", Image | ImageEdit},
+		{"gpt-image-2.6", "GPT Image 2.6", "openai-compatible", Image | ImageEdit},
+	}
 	items := Catalog()
-	for _, id := range []string{"gpt-5", "gpt-image-2", "gpt-image-2.5", "gpt-image-2.6"} {
-		if _, ok := Find(items, id); !ok {
-			t.Fatalf("catalog missing %q", id)
+	if len(items) != len(expected) {
+		t.Fatalf("catalog has %d models; want %d", len(items), len(expected))
+	}
+	for i, want := range expected {
+		got := items[i]
+		if got.ID != want.id || got.Name != want.name || got.OwnedBy != want.ownedBy || got.Capability != want.capability || !got.Enabled {
+			t.Fatalf("catalog[%d] = %+v; want id=%s name=%s ownedBy=%s capability=%d", i, got, want.id, want.name, want.ownedBy, want.capability)
+		}
+		if _, ok := Find(items, want.id); !ok {
+			t.Fatalf("catalog missing %q", want.id)
 		}
 	}
 }
@@ -26,8 +47,8 @@ func TestImageModelChatCompatibilityRoute(t *testing.T) {
 	}
 }
 
-func TestWebChatSlugsStayOnOpenAI(t *testing.T) {
-	for _, id := range []string{"gpt-5-6-sol", "gpt-5-6-luna", "gpt-5-6-terra", "gpt-5-5"} {
+func TestChatLanesStayOnOpenAI(t *testing.T) {
+	for _, id := range []string{"auto", "thinking", "thinking-mini", "pro"} {
 		route, ok := ResolveChat(id)
 		if !ok || !route.OpenAI || route.Image {
 			t.Fatalf("Web route changed: %s", id)
@@ -51,12 +72,12 @@ func TestSearchPreviewSlugIsNotCataloguedOrRouted(t *testing.T) {
 		if _, ok := Find(Catalog(), id); ok {
 			t.Fatalf("catalog still lists %s", id)
 		}
-		if _, ok := ResolveChat(id); ok {
-			t.Fatalf("chat still routes %s", id)
+		if route, ok := ResolveChat(id); ok {
+			t.Fatalf("chat still routes %s: %+v", id, route)
 		}
 	}
-	if _, ok := ResolveChat("gpt-5-5"); !ok {
-		t.Fatal("default search model gpt-5-5 must stay routable")
+	if _, ok := ResolveChat("auto"); !ok {
+		t.Fatal("default search lane auto must stay routable")
 	}
 }
 

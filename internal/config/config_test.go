@@ -29,18 +29,16 @@ func TestDataDirectoryOwnsAllDefaultPersistentPaths(t *testing.T) {
 	}
 }
 
-func TestEditableModelAndReasoningEffortDefaults(t *testing.T) {
-	t.Setenv("GO_EDITABLE_MODEL", "")
+func TestEditableReasoningEffortDefaults(t *testing.T) {
 	t.Setenv("GO_EDITABLE_REASONING_EFFORT", "")
 	cfg, err := Load(t.TempDir())
-	if err != nil || cfg.EditableModel != "gpt-5-5-thinking" || cfg.EditableReasoningEffort != "extended" {
-		t.Fatalf("defaults: %q %q %v", cfg.EditableModel, cfg.EditableReasoningEffort, err)
+	if err != nil || cfg.EditableReasoningEffort != "extended" {
+		t.Fatalf("defaults: %q %v", cfg.EditableReasoningEffort, err)
 	}
-	t.Setenv("GO_EDITABLE_MODEL", "gpt-5-5")
 	t.Setenv("GO_EDITABLE_REASONING_EFFORT", "low")
 	cfg, err = Load(t.TempDir())
-	if err != nil || cfg.EditableModel != "gpt-5-5" || cfg.EditableReasoningEffort != "low" {
-		t.Fatalf("override: %q %q %v", cfg.EditableModel, cfg.EditableReasoningEffort, err)
+	if err != nil || cfg.EditableReasoningEffort != "low" {
+		t.Fatalf("override: %q %v", cfg.EditableReasoningEffort, err)
 	}
 }
 
@@ -97,7 +95,7 @@ func TestRuntimeFieldsPreferConfigJSONWhenEnvUnset(t *testing.T) {
 		"GPT2API_WEBUI_KEY", "CHATGPT2API_WEBUI_KEY", "GO_PUBLIC_BASE_URL", "CHATGPT2API_BASE_URL",
 		"GO_REQUEST_TIMEOUT_SECONDS", "GO_CHAT_MAX_RETRIES", "GO_IMAGE_ACCOUNT_CONCURRENCY",
 		"GO_IMAGE_MAX_CONCURRENCY", "GO_IMAGE_RETENTION_DAYS", "GO_IMAGE_TASK_WORKERS",
-		"GO_IMAGE_TASK_QUEUE_SIZE", "GO_IMAGE_TASK_RETENTION_HOURS", "GO_EDITABLE_MODEL",
+		"GO_IMAGE_TASK_QUEUE_SIZE", "GO_IMAGE_TASK_RETENTION_HOURS",
 		"GO_EDITABLE_REASONING_EFFORT", "GO_CLEARANCE_ENABLED", "GO_FLARESOLVERR_URL",
 		"GO_UPSTREAM_URL", "GO_UPSTREAM_API_KEY", "GO_CONFIG_PATH", "GPT2API_DATA_DIR",
 	} {
@@ -148,8 +146,8 @@ func TestRuntimeFieldsPreferConfigJSONWhenEnvUnset(t *testing.T) {
 	if cfg.ImageRetentionDays != 7 || cfg.ImageTaskWorkers != 4 || cfg.ImageTaskQueueSize != 8 || cfg.ImageTaskRetention != 12*time.Hour {
 		t.Fatalf("image tasks: %+v", cfg)
 	}
-	if cfg.EditableModel != "gpt-5-5" || cfg.EditableReasoningEffort != "low" {
-		t.Fatalf("editable: %q %q", cfg.EditableModel, cfg.EditableReasoningEffort)
+	if cfg.EditableReasoningEffort != "low" {
+		t.Fatalf("editable reasoning effort: %q", cfg.EditableReasoningEffort)
 	}
 	if !cfg.ClearanceEnabled || cfg.FlareSolverrURL != "http://flaresolverr.example.test:8191" || cfg.UpstreamURL != "http://upstream.example.test" {
 		t.Fatalf("clearance/upstream: %+v", cfg)
@@ -163,7 +161,6 @@ func TestRuntimeEnvOverridesConfigJSON(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("GO_CONFIG_PATH", "")
 	t.Setenv("GPT2API_DATA_DIR", "data")
-	t.Setenv("GO_EDITABLE_MODEL", "env-model")
 	t.Setenv("GO_REQUEST_TIMEOUT_SECONDS", "120")
 	t.Setenv("GO_PUBLIC_BASE_URL", "https://env.example.test")
 	dataDir := filepath.Join(root, "data")
@@ -178,7 +175,7 @@ func TestRuntimeEnvOverridesConfigJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.EditableModel != "env-model" || cfg.RequestTimeout != 120*time.Second || cfg.PublicBaseURL != "https://env.example.test" {
-		t.Fatalf("env did not override: model=%q timeout=%v base=%q", cfg.EditableModel, cfg.RequestTimeout, cfg.PublicBaseURL)
+	if cfg.RequestTimeout != 120*time.Second || cfg.PublicBaseURL != "https://env.example.test" {
+		t.Fatalf("env did not override: timeout=%v base=%q", cfg.RequestTimeout, cfg.PublicBaseURL)
 	}
 }

@@ -147,7 +147,7 @@ const tabs = [
   { value: 'risk', label: '风险说明' },
 ]
 
-const primaryChatModel = computed(() => chatModels.value[0] || 'gpt-5-mini')
+const primaryChatModel = computed(() => chatModels.value[0] || 'auto')
 const primaryImageModel = computed(() => imageModels.value[0] || 'gpt-image-2')
 const primaryImageEditModel = computed(() => imageEditModels.value[0] || primaryImageModel.value)
 

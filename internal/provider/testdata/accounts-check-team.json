@@ -1,0 +1,91 @@
+{
+  "accounts": {
+    "11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa": {
+      "account": {
+        "account_id": "11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "plan_type": "team",
+        "plan_display_name": "Business",
+        "name": "Team Workspace",
+        "account_user_role": "standard-user",
+        "is_deactivated": false,
+        "account_owner_id": "owner-team",
+        "account_user_id": "user-sample",
+        "organization_id": "org-sample"
+      },
+      "entitlement": {
+        "has_active_subscription": true,
+        "expires_at": "2026-12-28T19:11:03+00:00",
+        "subscription_id": "sub-sample",
+        "subscription_plan": "team"
+      },
+      "can_access_with_session": true
+    },
+    "22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb": {
+      "account": {
+        "account_id": "22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "plan_type": "free",
+        "plan_display_name": "Free",
+        "name": null,
+        "account_user_role": "account-owner",
+        "is_deactivated": false,
+        "account_owner_id": "owner-personal",
+        "account_user_id": "user-sample",
+        "organization_id": null
+      },
+      "entitlement": {
+        "has_active_subscription": false,
+        "expires_at": null
+      },
+      "can_access_with_session": true
+    },
+    "33333333-cccc-4ccc-8ccc-cccccccccccc": {
+      "account": {
+        "account_id": "33333333-cccc-4ccc-8ccc-cccccccccccc",
+        "plan_type": "team",
+        "plan_display_name": "Business",
+        "name": "Other Workspace",
+        "account_user_role": "standard-user",
+        "is_deactivated": false
+      },
+      "entitlement": {
+        "has_active_subscription": true,
+        "expires_at": "2026-12-28T19:11:03+00:00"
+      },
+      "can_access_with_session": false
+    },
+    "44444444-dddd-4ddd-8ddd-dddddddddddd": {
+      "account": {
+        "account_id": "44444444-dddd-4ddd-8ddd-dddddddddddd",
+        "plan_type": "team",
+        "plan_display_name": "Business",
+        "name": "Deactivated Workspace",
+        "account_user_role": "standard-user",
+        "is_deactivated": true
+      },
+      "entitlement": {
+        "has_active_subscription": false,
+        "expires_at": null
+      },
+      "can_access_with_session": true
+    },
+    "default": {
+      "account": {
+        "account_id": "22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "plan_type": "free",
+        "plan_display_name": "Free",
+        "name": null,
+        "account_user_role": "account-owner",
+        "is_deactivated": false
+      },
+      "entitlement": {
+        "has_active_subscription": false,
+        "expires_at": null
+      },
+      "can_access_with_session": true
+    }
+  },
+  "account_ordering": [
+    "11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+  ]
+}

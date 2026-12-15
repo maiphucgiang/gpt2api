@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maiphucgiang/gpt2api/internal/accounts"
 	"github.com/maiphucgiang/gpt2api/internal/config"
 )
 
@@ -56,6 +58,9 @@ func newEditableTaskFixture(t *testing.T) *editableTaskFixture {
 			var payload map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&payload)
 			fixture.prepareModel.Store(fmt.Sprint(payload["model"]))
+			if model := fmt.Sprint(payload["model"]); model != "gpt-6-2-thinking" {
+				t.Errorf("unexpected editable upstream model: %s", model)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"conduit_token": "conduit-token"})
 		case r.URL.Path == "/backend-api/f/conversation":
 			if expected := fixture.expectedToken.Load().(string); expected != "" && r.Header.Get("Authorization") != "Bearer "+expected {
@@ -179,16 +184,29 @@ func newEditableTaskServer(t *testing.T, fixture *editableTaskFixture, accounts 
 	cfg := adminTestConfig(t.TempDir())
 	cfg.OpenAIBaseURL = fixture.server.URL
 	cfg.RequestTimeout = 4 * time.Second
-	cfg.EditableModel = "gpt-5-5-thinking"
 	cfg.EditableReasoningEffort = "extended"
 	server := New(cfg)
 	t.Cleanup(func() { _ = server.Close() })
 	if len(accounts) > 0 {
+		for _, account := range accounts {
+			account["model_lanes"] = map[string]any{"thinking": "gpt-6-2-thinking"}
+		}
 		if _, _, _, err := server.store.AddAccounts(nil, accounts); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return server
+}
+
+func TestReserveEditableAccountRequiresThinkingLane(t *testing.T) {
+	now := time.Now()
+	account := imageAccountPolicyFixture("paid", "paid-token", "plus", true, now)
+	account["model_lanes"] = map[string]any{"auto": "gpt-6-2-instant"}
+	server := newImageAccountPolicyServer(t, account)
+	lease, err := server.reserveEditableAccount(context.Background())
+	if !errors.Is(err, accounts.ErrUnavailable) || lease != nil {
+		t.Fatalf("account without thinking lane was reserved: lease=%v err=%v", lease, err)
+	}
 }
 
 func editableImageBody(id, prompt string) string {
@@ -300,10 +318,11 @@ func TestEditableFileTaskResumesOriginalAccountWithoutRepost(t *testing.T) {
 	cfg.OpenAIBaseURL = fixture.server.URL
 	cfg.RequestTimeout = 4 * time.Second
 	server := New(cfg)
-	if _, _, _, err := server.store.AddAccounts(nil, []map[string]any{
-		imageAccountPolicyFixture("origin", "original-at", "plus", true, now),
-		imageAccountPolicyFixture("other", "other-at", "plus", true, now),
-	}); err != nil {
+	origin := imageAccountPolicyFixture("origin", "original-at", "plus", true, now)
+	origin["model_lanes"] = map[string]any{"thinking": "gpt-6-2-thinking"}
+	other := imageAccountPolicyFixture("other", "other-at", "plus", true, now)
+	other["model_lanes"] = map[string]any{"thinking": "gpt-6-2-thinking"}
+	if _, _, _, err := server.store.AddAccounts(nil, []map[string]any{origin, other}); err != nil {
 		t.Fatal(err)
 	}
 	response := editableTaskRequest(server, http.MethodPost, "/v1/ppt/generations", editableImageBody("recoverable", "做一份 PPT"))

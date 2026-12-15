@@ -50,7 +50,7 @@ func TestOpenAIChatPayloadOmitsThinkingEffort(t *testing.T) {
 
 func TestOpenAIChatPayloadRejectsImageParts(t *testing.T) {
 	_, err := openAIChatPayload(protocol.ChatRequest{
-		Model: "gpt-5-5",
+		Model: "auto",
 		Messages: []protocol.Message{{
 			Role: "user",
 			Content: []any{
@@ -63,7 +63,7 @@ func TestOpenAIChatPayloadRejectsImageParts(t *testing.T) {
 		t.Fatalf("expected image rejection, got %v", err)
 	}
 	_, err = openAIChatPayload(protocol.ChatRequest{
-		Model: "gpt-5-5",
+		Model: "auto",
 		Messages: []protocol.Message{{
 			Role:    "user",
 			Content: []any{map[string]any{"type": "input_image", "image_url": "data:image/png;base64,aaaa"}},

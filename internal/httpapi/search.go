@@ -41,7 +41,7 @@ func (s *Server) searchAPI(w http.ResponseWriter, r *http.Request) {
 	var result provider.OpenAISearchResult
 	var lastErr error
 	for attempt := 0; attempt <= s.cfg.ChatMaxRetries; attempt++ {
-		lease, err := s.accountPool.ReserveMatching(r.Context(), route.PoolCandidates, excluded, isOpenAIAccount)
+		lease, err := s.accountPool.ReserveMatching(r.Context(), route.PoolCandidates, excluded, openAIChatAccountMatcher(modelID))
 		if err != nil {
 			lastErr = err
 			break

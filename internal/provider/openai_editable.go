@@ -16,11 +16,11 @@ import (
 	"time"
 
 	"github.com/maiphucgiang/gpt2api/internal/accounts"
+	"github.com/maiphucgiang/gpt2api/internal/model"
 	"github.com/maiphucgiang/gpt2api/internal/protocol"
 )
 
 const (
-	EditableFileModel              = "gpt-5-5-thinking"
 	EditableReferenceImageMaxCount = 7
 	EditableReferenceImageMaxBytes = 16 << 20
 	editableFileThinkingEffort     = "extended"
@@ -62,15 +62,6 @@ type editableArtifact struct {
 	MessageID    string
 }
 
-func (o *OpenAIImage) editableFileModel() string {
-	if o != nil {
-		if model := strings.TrimSpace(o.EditableModel); model != "" {
-			return model
-		}
-	}
-	return EditableFileModel
-}
-
 func (o *OpenAIImage) editableReasoningEffort() string {
 	if o != nil {
 		if effort := strings.TrimSpace(o.EditableReasoningEffort); effort != "" {
@@ -87,6 +78,10 @@ func (o *OpenAIImage) ExportEditable(ctx context.Context, account accounts.Accou
 	}
 	if len(inputs) == 0 {
 		return EditableExportResult{}, fmt.Errorf("editable export requires at least one image")
+	}
+	upstreamModel, ok := model.UpstreamModelForAccount(account.Fields, "thinking")
+	if !ok {
+		return EditableExportResult{}, fmt.Errorf("account has no thinking lane")
 	}
 	ctx, release, err := o.acquireImageEgress(ctx, account)
 	if err != nil {
@@ -112,11 +107,11 @@ func (o *OpenAIImage) ExportEditable(ctx context.Context, account accounts.Accou
 	if err != nil {
 		return EditableExportResult{}, err
 	}
-	conduit, err := o.prepareEditable(ctx, account, requirements, prompt, references)
+	conduit, err := o.prepareEditable(ctx, account, requirements, prompt, upstreamModel, references)
 	if err != nil {
 		return EditableExportResult{}, err
 	}
-	conversationID, err := o.startEditable(ctx, account, requirements, conduit, prompt, references, checkpoint)
+	conversationID, err := o.startEditable(ctx, account, requirements, conduit, prompt, upstreamModel, references, checkpoint)
 	if err != nil {
 		return EditableExportResult{ConversationID: conversationID}, err
 	}
@@ -160,14 +155,14 @@ func (o *OpenAIImage) completeEditableExport(ctx context.Context, account accoun
 	return EditableExportResult{ConversationID: conversationID, Primary: primary, Archive: archive}, nil
 }
 
-func (o *OpenAIImage) prepareEditable(ctx context.Context, account accounts.Account, requirements openAIRequirements, prompt string, references []openAIImageReference) (string, error) {
+func (o *OpenAIImage) prepareEditable(ctx context.Context, account accounts.Account, requirements openAIRequirements, prompt, upstreamModel string, references []openAIImageReference) (string, error) {
 	mimeTypes := make([]any, 0, len(references))
 	for _, ref := range references {
 		mimeTypes = append(mimeTypes, ref.MIME)
 	}
 	payload := map[string]any{
 		"action": "next", "fork_from_shared_post": false, "parent_message_id": "client-created-root",
-		"model": o.editableFileModel(), "client_prepare_state": "success", "timezone_offset_min": -480,
+		"model": upstreamModel, "client_prepare_state": "success", "timezone_offset_min": -480,
 		"timezone": "Asia/Shanghai", "conversation_mode": map[string]any{"kind": "primary_assistant"},
 		"system_hints": []any{}, "partial_query": map[string]any{"id": firstUUID(), "author": map[string]any{"role": "user"}, "content": map[string]any{"content_type": "text", "parts": []any{prompt}}},
 		"supports_buffering": true, "supported_encodings": []any{"v1"}, "client_contextual_info": map[string]any{"app_name": "chatgpt.com"},
@@ -193,7 +188,7 @@ func (o *OpenAIImage) prepareEditable(ctx context.Context, account accounts.Acco
 	return conduit, nil
 }
 
-func (o *OpenAIImage) startEditable(ctx context.Context, account accounts.Account, requirements openAIRequirements, conduit, prompt string, references []openAIImageReference, checkpoint func(string) error) (string, error) {
+func (o *OpenAIImage) startEditable(ctx context.Context, account accounts.Account, requirements openAIRequirements, conduit, prompt, upstreamModel string, references []openAIImageReference, checkpoint func(string) error) (string, error) {
 	parts := make([]any, 0, len(references)+1)
 	attachments := make([]any, 0, len(references))
 	for _, ref := range references {
@@ -211,7 +206,7 @@ func (o *OpenAIImage) startEditable(ctx context.Context, account accounts.Accoun
 	}
 	payload := map[string]any{
 		"action": "next", "messages": []any{map[string]any{"id": firstUUID(), "author": map[string]any{"role": "user"}, "create_time": float64(time.Now().UnixNano()) / 1e9, "content": map[string]any{"content_type": contentType, "parts": parts}, "metadata": metadata}},
-		"parent_message_id": "client-created-root", "model": o.editableFileModel(), "client_prepare_state": "sent",
+		"parent_message_id": "client-created-root", "model": upstreamModel, "client_prepare_state": "sent",
 		"timezone_offset_min": -480, "timezone": "Asia/Shanghai", "conversation_mode": map[string]any{"kind": "primary_assistant"},
 		"enable_message_followups": true, "system_hints": []any{}, "supports_buffering": true, "supported_encodings": []any{"v1"},
 		"client_contextual_info":               map[string]any{"is_dark_mode": false, "time_since_loaded": 401, "page_height": 1138, "page_width": 803, "pixel_ratio": 2, "screen_height": 1440, "screen_width": 2560, "app_name": "chatgpt.com"},

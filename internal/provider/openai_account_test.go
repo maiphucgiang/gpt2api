@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -36,6 +37,8 @@ func TestOpenAIAccountClientFetchesQuotaAndPlanConcurrently(t *testing.T) {
 			})
 		case "/backend-api/accounts/check/v4-2023-04-27":
 			_ = json.NewEncoder(w).Encode(map[string]any{"accounts": map[string]any{"default": map[string]any{"account": map[string]any{"plan_type": "plus"}}}})
+		case "/backend-api/models":
+			_ = json.NewEncoder(w).Encode(modelLanesFixture())
 		default:
 			http.NotFound(w, r)
 		}
@@ -53,7 +56,7 @@ func TestOpenAIAccountClientFetchesQuotaAndPlanConcurrently(t *testing.T) {
 	if result.Fields["quota"] != 7 || result.Fields["type"] != "plus" || result.Fields["status"] != "正常" {
 		t.Fatalf("unexpected quota fields: %#v", result.Fields)
 	}
-	if len(seen) != 3 {
+	if len(seen) != 4 {
 		t.Fatalf("expected all account endpoints, got %#v", seen)
 	}
 }
@@ -94,6 +97,8 @@ func TestOpenAIAccountClientRefreshesOAuthAfter401(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"limits_progress": []any{map[string]any{"feature_name": "image_gen", "remaining": 2}}})
 		case "/backend-api/accounts/check/v4-2023-04-27":
 			_ = json.NewEncoder(w).Encode(map[string]any{"accounts": map[string]any{"default": map[string]any{"account": map[string]any{"plan_type": "free"}}}})
+		case "/backend-api/models":
+			_ = json.NewEncoder(w).Encode(modelLanesFixture())
 		default:
 			http.NotFound(w, r)
 		}
@@ -113,8 +118,8 @@ func TestOpenAIAccountClientRefreshesOAuthAfter401(t *testing.T) {
 	if result.Fields["email"] != "rotated@example.test" || result.Fields["quota"] != 2 {
 		t.Fatalf("unexpected refreshed fields: %#v", result.Fields)
 	}
-	if oldCalls != 1 || newCalls != 3 {
-		t.Fatalf("expected 1 old and 3 new endpoint calls, got old=%d new=%d", oldCalls, newCalls)
+	if oldCalls != 1 || newCalls != 4 {
+		t.Fatalf("expected 1 old and 4 new endpoint calls, got old=%d new=%d", oldCalls, newCalls)
 	}
 }
 
@@ -162,6 +167,8 @@ func TestOpenAIAccountClientUsesFlareSolverrAfterCloudflare403(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"limits_progress": []any{map[string]any{"feature_name": "image_gen", "remaining": 4}}})
 		case "/backend-api/accounts/check/v4-2023-04-27":
 			_ = json.NewEncoder(w).Encode(map[string]any{"accounts": map[string]any{"default": map[string]any{"account": map[string]any{"plan_type": "free"}}}})
+		case "/backend-api/models":
+			_ = json.NewEncoder(w).Encode(modelLanesFixture())
 		default:
 			http.NotFound(w, r)
 		}
@@ -183,8 +190,8 @@ func TestOpenAIAccountClientUsesFlareSolverrAfterCloudflare403(t *testing.T) {
 	if flareCalls != 1 {
 		t.Fatalf("expected one FlareSolverr request, got %d", flareCalls)
 	}
-	if chatCalls < 3 || chatCalls > 6 {
-		t.Fatalf("expected three account requests with at most three clearance retries, got %d", chatCalls)
+	if chatCalls < 4 || chatCalls > 8 {
+		t.Fatalf("expected four account requests with at most four clearance retries, got %d", chatCalls)
 	}
 }
 
@@ -203,6 +210,8 @@ func TestOpenAIAccountClientUsesConfiguredProxyTransport(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"limits_progress": []any{map[string]any{"feature_name": "image_gen", "remaining": 3}}})
 		case "/backend-api/accounts/check/v4-2023-04-27":
 			_ = json.NewEncoder(w).Encode(map[string]any{"accounts": map[string]any{"default": map[string]any{"account": map[string]any{"plan_type": "free"}}}})
+		case "/backend-api/models":
+			_ = json.NewEncoder(w).Encode(modelLanesFixture())
 		default:
 			http.NotFound(w, r)
 		}
@@ -223,8 +232,132 @@ func TestOpenAIAccountClientUsesConfiguredProxyTransport(t *testing.T) {
 	if result.Fields["email"] != "proxy@example.test" || result.Fields["quota"] != 3 {
 		t.Fatalf("unexpected proxy result: %#v", result.Fields)
 	}
-	if calls != 3 {
-		t.Fatalf("expected three proxied endpoint calls, got %d", calls)
+	if calls != 4 {
+		t.Fatalf("expected four proxied endpoint calls, got %d", calls)
+	}
+}
+
+func TestOpenAIAccountClientStoresModelLanes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/backend-api/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{"email": "lanes@example.test", "id": "user-lanes"})
+		case "/backend-api/conversation/init":
+			_ = json.NewEncoder(w).Encode(map[string]any{"limits_progress": []any{}})
+		case "/backend-api/accounts/check/v4-2023-04-27":
+			_ = json.NewEncoder(w).Encode(map[string]any{"accounts": map[string]any{"default": map[string]any{"account": map[string]any{"plan_type": "plus"}}}})
+		case "/backend-api/models":
+			_ = json.NewEncoder(w).Encode(modelLanesFixture())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	before := time.Now().UTC().Add(-time.Second)
+	fields, err := NewOpenAIAccountClient(server.URL, server.URL, server.Client(), nil).fetchUserInfo(context.Background(), "access-token", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lanes, ok := fields["model_lanes"].(map[string]string)
+	expected := map[string]string{
+		"auto":          "gpt-6-2-instant",
+		"thinking":      "gpt-6-2-thinking",
+		"thinking-mini": "gpt-6-t-mini",
+	}
+	if !ok || !reflect.DeepEqual(lanes, expected) {
+		t.Fatalf("unexpected model lanes: %#v", fields["model_lanes"])
+	}
+	checkedAt, ok := fields["model_lanes_checked_at"].(string)
+	if !ok {
+		t.Fatalf("missing model_lanes_checked_at: %#v", fields)
+	}
+	parsed, err := time.Parse(time.RFC3339, checkedAt)
+	if err != nil {
+		t.Fatalf("invalid model_lanes_checked_at %q: %v", checkedAt, err)
+	}
+	if parsed.Before(before) || parsed.After(time.Now().UTC().Add(time.Second)) {
+		t.Fatalf("model_lanes_checked_at out of range: %s", checkedAt)
+	}
+	if fields["model_lanes_error"] != "" {
+		t.Fatalf("unexpected model lanes error: %#v", fields["model_lanes_error"])
+	}
+}
+
+func TestOpenAIAccountClientRecordsModelLanesError(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+	}{
+		{
+			name: "http error",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "models unavailable", http.StatusInternalServerError)
+			},
+		},
+		{
+			name: "empty lanes",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{})
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/backend-api/me":
+					_ = json.NewEncoder(w).Encode(map[string]any{"email": "errors@example.test", "id": "user-errors"})
+				case "/backend-api/conversation/init":
+					_ = json.NewEncoder(w).Encode(map[string]any{"limits_progress": []any{}})
+				case "/backend-api/accounts/check/v4-2023-04-27":
+					_ = json.NewEncoder(w).Encode(map[string]any{"accounts": map[string]any{"default": map[string]any{"account": map[string]any{"plan_type": "free"}}}})
+				case "/backend-api/models":
+					tc.handler(w, r)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			result, err := NewOpenAIAccountClient(server.URL, server.URL, server.Client(), nil).RefreshAccount(context.Background(), map[string]any{
+				"access_token": "access-token",
+				"source_type":  "chatgpt_web",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Fields["email"] != "errors@example.test" {
+				t.Fatalf("refresh did not continue: %#v", result.Fields)
+			}
+			message, _ := result.Fields["model_lanes_error"].(string)
+			if strings.TrimSpace(message) == "" {
+				t.Fatalf("missing model_lanes_error: %#v", result.Fields)
+			}
+			if _, ok := result.Fields["model_lanes"]; ok {
+				t.Fatalf("failed refresh stored model lanes: %#v", result.Fields)
+			}
+		})
+	}
+}
+
+func modelLanesFixture() map[string]any {
+	return map[string]any{
+		"categories": []any{
+			map[string]any{"model_lane": "thinking_mini", "default_model": "gpt-6-t-mini"},
+		},
+		"versions": []any{
+			map[string]any{
+				"enabled": true,
+				"intelligence_presets": []any{
+					map[string]any{"preset_type": "available", "lane": "instant", "model_slug": "gpt-6-2-instant"},
+					map[string]any{"preset_type": "available", "lane": "thinking", "model_slug": "gpt-6-2-thinking"},
+				},
+				"slugs": []any{"gpt-6-2-instant", "gpt-6-2-thinking", "gpt-6-t-mini"},
+			},
+		},
 	}
 }
 

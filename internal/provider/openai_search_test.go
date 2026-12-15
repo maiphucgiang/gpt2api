@@ -70,7 +70,7 @@ func TestExtractOpenAISearchResultParsesCitationsSessionAndImageGroups(t *testin
 				"create_time": 2.0,
 				"status":      "in_progress",
 				"metadata": map[string]any{
-					"model_slug":     "gpt-5-5",
+					"model_slug":     "auto",
 					"finish_details": map[string]any{"type": "finished_successfully"},
 					"content_references": []any{
 						map[string]any{
@@ -88,7 +88,7 @@ func TestExtractOpenAISearchResultParsesCitationsSessionAndImageGroups(t *testin
 	if result.Status != "finished_successfully" {
 		t.Fatalf("status: %#v", result.Status)
 	}
-	if result.Model != "gpt-5-5" {
+	if result.Model != "auto" {
 		t.Fatalf("model: %#v", result.Model)
 	}
 	if !strings.Contains(result.Answer, "Rust 1.80 is out[1].") {
@@ -152,7 +152,7 @@ func TestExtractOpenAISearchResultUsesLatestAssistantMessage(t *testing.T) {
 				"author":      map[string]any{"role": "assistant"},
 				"create_time": 3.0,
 				"metadata": map[string]any{
-					"model_slug":     "gpt-5-5",
+					"model_slug":     "auto",
 					"finish_details": map[string]any{"type": "finished_successfully"},
 					"content_references": []any{
 						map[string]any{"title": "New", "url": "https://new.example/", "snippet": "now"},
@@ -162,7 +162,7 @@ func TestExtractOpenAISearchResultUsesLatestAssistantMessage(t *testing.T) {
 			}},
 		},
 	})
-	if result.Answer != "new answer" || result.Model != "gpt-5-5" {
+	if result.Answer != "new answer" || result.Model != "auto" {
 		t.Fatalf("did not keep the latest assistant message: %#v", result)
 	}
 	if len(result.Sources) != 1 || result.Sources[0].URL != "https://new.example/" {

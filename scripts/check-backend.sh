@@ -35,7 +35,7 @@ case "${1:-}" in
     unformatted=$(gofmt -l cmd internal go-image-gateway deploy/icloud-privacy-mail/source)
     [[ -z "$unformatted" ]] || { printf 'Unformatted Go files:\n%s\n' "$unformatted" >&2; exit 1; }
     for script in scripts/*.sh deploy/install.sh; do bash -n "$script"; done
-    jq -e 'has("auth-key") and has("admin_key") and has("webui_key") and has("public_base_url") and has("request_timeout_seconds") and has("chat_max_retries") and has("image_account_concurrency") and has("image_max_concurrency") and has("image_retention_days") and has("image_task_workers") and has("image_task_queue_size") and has("image_task_retention_hours") and has("editable_model") and has("editable_reasoning_effort") and has("proxy") and has("flaresolverr_url") and has("clearance_enabled") and (has("GPT2API_PORT") | not) and (has("GPT2API_IMAGE") | not) and (has("GPT2API_BIND") | not) and (has("TZ") | not)' config.example.json >/dev/null
+    jq -e 'has("auth-key") and has("admin_key") and has("webui_key") and has("public_base_url") and has("request_timeout_seconds") and has("chat_max_retries") and has("image_account_concurrency") and has("image_max_concurrency") and has("image_retention_days") and has("image_task_workers") and has("image_task_queue_size") and has("image_task_retention_hours") and has("editable_reasoning_effort") and has("proxy") and has("flaresolverr_url") and has("clearance_enabled") and (has("GPT2API_PORT") | not) and (has("GPT2API_IMAGE") | not) and (has("GPT2API_BIND") | not) and (has("TZ") | not)' config.example.json >/dev/null
     git diff --check HEAD
     ;;
   *) echo 'Usage: bash scripts/check-backend.sh test|build|static' >&2; exit 2 ;;

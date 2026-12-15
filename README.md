@@ -5,6 +5,9 @@ Go 后端与 Vue 控制台，提供 GPT 账号管理和 OpenAI 兼容接口。
 ## 功能
 
 - GPT 聊天、Responses、Anthropic Messages 兼容接口及流式响应。
+- 对话模型按 `auto`、`thinking`、`thinking-mini`、`pro` 四个通道提供，账号刷新时读取上游模型列表并自动适配该账号可用的上游模型。
+- Instant 对话不消耗 ChatGPT 与 Codex 共享额度，`auto` 在所有账号上使用即时通道。
+- 一个 ChatGPT 账号可访问的多个工作区各自保存为账号记录，分别展示额度并参与调度。
 - GPT 图片生成、编辑、图库与可编辑文件任务；`gpt-image-2.5`／`gpt-image-2.6` 使用现有图片链路，支持 GIF 输出。
 - 超过 1K 的图片请求优先使用有效付费账号，无可用付费账号时允许 Free 账号执行。
 - 图片结果轮询对 429 使用 `Retry-After` 与指数退避；持续限流保留原任务续查，不自动重新生成。
@@ -102,7 +105,6 @@ go build -mod=readonly -o bin/gpt2api ./cmd/gpt2api
 | `image_task_workers` | `GO_IMAGE_TASK_WORKERS` | 控制台图片任务工作线程，默认 2，按单张输出计 |
 | `image_task_queue_size` | `GO_IMAGE_TASK_QUEUE_SIZE` | 控制台图片等待容量，默认 64 |
 | `image_task_retention_hours` | `GO_IMAGE_TASK_RETENTION_HOURS` | 控制台终态任务记录保留时间，默认 24 小时 |
-| `editable_model` | `GO_EDITABLE_MODEL` | PPT/PSD 上游固定模型，默认 `gpt-5-5-thinking` |
 | `editable_reasoning_effort` | `GO_EDITABLE_REASONING_EFFORT` | PPT/PSD 上游思考强度，默认 `extended` |
 | `flaresolverr_url` / `clearance_enabled` | `GO_FLARESOLVERR_URL` / `GO_CLEARANCE_ENABLED` | 外部清障服务 |
 | | `GO_IMAGE_SCHEDULER_KEY` | 源码运行的内部调度密钥；Compose 使用 `IMAGE_SCHEDULER_INTERNAL_KEY` 映射 |
@@ -131,6 +133,8 @@ go build -mod=readonly -o bin/gpt2api ./cmd/gpt2api
 | `POST /v1/editable-file-tasks` | 可编辑文件任务 |
 | `POST /api/cpa/import` | 本地 Codex OAuth 批量导入，管理接口 |
 | `POST /api/accounts/source` | 校验并绑定原账号的 CPA／Sub2API 来源，管理接口 |
+
+`GET /v1/models` 返回 `auto`（即时）、`thinking`（思考）、`thinking-mini`（轻量思考）和 `pro`（Pro）四个对话模型，请求时按账号的通道表适配上游模型。
 
 CPA 导入会报告新增、重复、类型不支持及失败数量；类型不明确的文件不导入。OAuth 文件、账号导出和备份均含秘密，应限制访问并离线保存。
 

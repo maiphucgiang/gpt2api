@@ -30,7 +30,7 @@ func (s *Server) completeOpenAIChat(w http.ResponseWriter, r *http.Request, requ
 	var text, thinking string
 	var lastErr error
 	for attempt := 0; attempt <= s.cfg.ChatMaxRetries; attempt++ {
-		lease, err := s.accountPool.ReserveMatching(r.Context(), route.PoolCandidates, excluded, isOpenAIAccount)
+		lease, err := s.accountPool.ReserveMatching(r.Context(), route.PoolCandidates, excluded, openAIChatAccountMatcher(request.Model))
 		if err != nil {
 			lastErr = err
 			break
@@ -38,7 +38,10 @@ func (s *Server) completeOpenAIChat(w http.ResponseWriter, r *http.Request, requ
 		s.enrichMonitorAccount(r, lease.Account)
 		err = s.runAccountBusiness(r.Context(), &lease.Account, func() error {
 			var callErr error
-			text, thinking, callErr = s.openAIChat.Complete(r.Context(), lease.Account, request)
+			upstreamModel, _ := resolveOpenAIChatRequestModel(lease.Account, request.Model)
+			upstreamRequest := request
+			upstreamRequest.Model = upstreamModel
+			text, thinking, callErr = s.openAIChat.Complete(r.Context(), lease.Account, upstreamRequest)
 			return callErr
 		}, func(error) bool { return true })
 		s.accountPool.Release(lease)
@@ -90,14 +93,17 @@ func (s *Server) streamOpenAIChat(w http.ResponseWriter, r *http.Request, reques
 	emitted := false
 	var lastErr error
 	for attempt := 0; attempt <= s.cfg.ChatMaxRetries; attempt++ {
-		lease, err := s.accountPool.ReserveMatching(r.Context(), route.PoolCandidates, excluded, isOpenAIAccount)
+		lease, err := s.accountPool.ReserveMatching(r.Context(), route.PoolCandidates, excluded, openAIChatAccountMatcher(request.Model))
 		if err != nil {
 			lastErr = err
 			break
 		}
 		s.enrichMonitorAccount(r, lease.Account)
 		err = s.runAccountBusiness(r.Context(), &lease.Account, func() error {
-			return s.openAIChat.Stream(r.Context(), lease.Account, request, func(event provider.OpenAIChatEvent) error {
+			upstreamModel, _ := resolveOpenAIChatRequestModel(lease.Account, request.Model)
+			upstreamRequest := request
+			upstreamRequest.Model = upstreamModel
+			return s.openAIChat.Stream(r.Context(), lease.Account, upstreamRequest, func(event provider.OpenAIChatEvent) error {
 				if event.Text == "" && event.Thinking == "" {
 					return nil
 				}

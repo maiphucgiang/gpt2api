@@ -770,7 +770,11 @@ func (s *Server) editableTaskTimeout() time.Duration {
 func (s *Server) reserveEditableAccount(ctx context.Context) (*accounts.Lease, error) {
 	now := time.Now()
 	return s.accountPool.ReserveMatching(ctx, []string{"basic", "super", "heavy"}, nil, func(account accounts.Account) bool {
-		return isOpenAIAccount(account) && accountpolicy.SubscriptionEligible(account.Fields, now)
+		if !isOpenAIAccount(account) || !accountpolicy.SubscriptionEligible(account.Fields, now) {
+			return false
+		}
+		_, ok := model.UpstreamModelForAccount(account.Fields, "thinking")
+		return ok
 	})
 }
 

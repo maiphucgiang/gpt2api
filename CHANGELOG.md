@@ -2,6 +2,8 @@
 
 ## 未发布
 
+## v1.3.2
+
 ### 对话模型
 
 - 对话模型目录从 12 个写死标识改为 `auto`、`thinking`、`thinking-mini`、`pro` 四个通道名，`GET /v1/models` 只返回这四个模型。

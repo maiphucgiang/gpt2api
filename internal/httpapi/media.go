@@ -819,21 +819,50 @@ func (s *Server) serveMediaFile(w http.ResponseWriter, r *http.Request, root, ki
 		writeError(w, http.StatusBadRequest, "invalid file ID", "invalid_request_error")
 		return
 	}
+
+	var extensions []string
+	switch kind {
+	case "image":
+		extensions = []string{".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+	case "video":
+		extensions = []string{".mp4"}
+	}
+
+	serve := func(path string) {
+		if kind == "video" {
+			w.Header().Set("Content-Type", "video/mp4")
+		} else {
+			w.Header().Set("Content-Type", mime.TypeByExtension(filepath.Ext(path)))
+		}
+		http.ServeFile(w, r, path)
+	}
+
+	for _, ext := range extensions {
+		path := filepath.Join(root, id+ext)
+		if !isWithin(root, path) {
+			continue
+		}
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		serve(path)
+		return
+	}
+
 	entries, _ := os.ReadDir(root)
 	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasPrefix(entry.Name(), id+".") {
-			path := filepath.Join(root, entry.Name())
-			if !isWithin(root, path) {
-				continue
-			}
-			if kind == "video" {
-				w.Header().Set("Content-Type", "video/mp4")
-			} else {
-				w.Header().Set("Content-Type", mime.TypeByExtension(filepath.Ext(path)))
-			}
-			http.ServeFile(w, r, path)
-			return
+		if entry.IsDir() ||
+			strings.HasSuffix(entry.Name(), ".meta.json") ||
+			!strings.HasPrefix(entry.Name(), id+".") {
+			continue
 		}
+		path := filepath.Join(root, entry.Name())
+		if !isWithin(root, path) {
+			continue
+		}
+		serve(path)
+		return
 	}
 	writeError(w, http.StatusNotFound, kind+" file not found", "not_found")
 }

@@ -54,6 +54,105 @@ func cooldownPaidImageAccount(t *testing.T, server *Server) {
 	server.accountPool.Feedback(lease.Account, 504, errors.New("upstream timeout"))
 }
 
+func TestReserveWithCooldownGraceRetriesPaidSelectionWhenNoCooldown(t *testing.T) {
+	want := &accounts.Lease{}
+	calls := 0
+	lease, err := reserveWithCooldownGrace(
+		context.Background(),
+		time.Second,
+		func() (time.Duration, bool) { return 0, false },
+		func(ctx context.Context) (*accounts.Lease, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			calls++
+			return want, nil
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease != want || calls != 1 {
+		t.Fatalf("direct paid reserve = lease %p, calls=%d", lease, calls)
+	}
+
+	calls = 0
+	reservePaid := func(ctx context.Context) (*accounts.Lease, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		calls++
+		if calls == 1 {
+			return nil, accounts.ErrUnavailable
+		}
+		return want, nil
+	}
+	first, err := reservePaid(context.Background())
+	if first != nil || !errors.Is(err, accounts.ErrUnavailable) {
+		t.Fatalf("initial paid reserve = lease %p, error=%v", first, err)
+	}
+	lease, err = reserveWithCooldownGrace(
+		context.Background(),
+		time.Second,
+		func() (time.Duration, bool) { return 0, false },
+		reservePaid,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease != want || calls != 2 {
+		t.Fatalf("fallback paid reserve = lease %p, calls=%d", lease, calls)
+	}
+}
+
+func TestReserveWithCooldownGraceReturnsParentCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cancelTimer := time.AfterFunc(50*time.Millisecond, cancel)
+	defer cancelTimer.Stop()
+
+	calls := 0
+	lease, err := reserveWithCooldownGrace(
+		ctx,
+		time.Second,
+		func() (time.Duration, bool) { return 5 * time.Second, true },
+		func(ctx context.Context) (*accounts.Lease, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			calls++
+			return &accounts.Lease{}, nil
+		},
+	)
+	if lease != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("parent cancellation = lease %p, error=%v", lease, err)
+	}
+	if calls != 0 {
+		t.Fatalf("paid reserve was called %d times after parent cancellation", calls)
+	}
+}
+
+func TestReserveWithCooldownGraceReturnsGraceDeadline(t *testing.T) {
+	started := time.Now()
+	lease, err := reserveWithCooldownGrace(
+		context.Background(),
+		80*time.Millisecond,
+		func() (time.Duration, bool) { return 5 * time.Second, true },
+		func(ctx context.Context) (*accounts.Lease, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return &accounts.Lease{}, nil
+		},
+	)
+	if lease != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("grace deadline = lease %p, error=%v", lease, err)
+	}
+	if elapsed := time.Since(started); elapsed < 50*time.Millisecond || elapsed > time.Second {
+		t.Fatalf("grace deadline elapsed = %v", elapsed)
+	}
+}
+
 func TestHighResolutionImageAccountPrefersPaid(t *testing.T) {
 	now := time.Now()
 	server := newImageAccountPolicyServer(t,

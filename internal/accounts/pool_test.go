@@ -56,9 +56,12 @@ func TestPoolCooldownOnlyRemainingReportsOnlyMemoryCooldown(t *testing.T) {
 	p.cooldowns[lease.Account.Token] = now.Add(200 * time.Millisecond)
 	p.mu.Unlock()
 
-	remaining, found := p.CooldownOnlyRemaining([]string{"basic"}, nil, func(account Account) bool {
+	remaining, found, err := p.CooldownOnlyRemaining([]string{"basic"}, nil, func(account Account) bool {
 		return account.Token == lease.Account.Token
 	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !found || remaining < 50*time.Millisecond || remaining > 300*time.Millisecond {
 		t.Fatalf("cooldown query = %v, found=%v", remaining, found)
 	}
@@ -66,15 +69,25 @@ func TestPoolCooldownOnlyRemainingReportsOnlyMemoryCooldown(t *testing.T) {
 	p.mu.Lock()
 	delete(p.cooldowns, lease.Account.Token)
 	p.mu.Unlock()
-	if remaining, found := p.CooldownOnlyRemaining([]string{"basic"}, nil, nil, time.Now()); found || remaining != 0 {
+	remaining, found, err = p.CooldownOnlyRemaining([]string{"basic"}, nil, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found || remaining != 0 {
 		t.Fatalf("cleared cooldown query = %v, found=%v", remaining, found)
 	}
 
 	p.mu.Lock()
-	p.accounts[0].Fields["status"] = "限流"
 	p.cooldowns[lease.Account.Token] = time.Now().Add(200 * time.Millisecond)
 	p.mu.Unlock()
-	if remaining, found := p.CooldownOnlyRemaining([]string{"basic"}, nil, nil, time.Now()); found || remaining != 0 {
+	if _, _, err := repository.UpdateAccount(lease.Account.Token, map[string]any{"status": "限流"}); err != nil {
+		t.Fatal(err)
+	}
+	remaining, found, err = p.CooldownOnlyRemaining([]string{"basic"}, nil, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found || remaining != 0 {
 		t.Fatalf("rate-limited account was reported as cooldown-only: %v, found=%v", remaining, found)
 	}
 }

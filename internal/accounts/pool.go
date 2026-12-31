@@ -95,10 +95,7 @@ func (p *Pool) reserveMatching(ctx context.Context, pools []string, excluded map
 
 		now := time.Now()
 		p.mu.Lock()
-		if p.revision != revision {
-			p.accounts = normalizeAccounts(items)
-			p.revision = revision
-		}
+		p.syncAccountsLocked(items, revision)
 		capacityBlocked := false
 		minInflight := int(^uint(0) >> 1)
 		var selected Account
@@ -303,10 +300,23 @@ func RetryAfterDuration(err error) time.Duration {
 	return time.Duration(amount) * time.Minute
 }
 
+func (p *Pool) syncAccountsLocked(items []map[string]any, revision uint64) {
+	if p.revision != revision {
+		p.accounts = normalizeAccounts(items)
+		p.revision = revision
+	}
+}
+
 // CooldownOnlyRemaining reports the shortest active memory cooldown among otherwise available matching accounts.
-func (p *Pool) CooldownOnlyRemaining(pools []string, excluded map[string]bool, match func(Account) bool, now time.Time) (time.Duration, bool) {
+func (p *Pool) CooldownOnlyRemaining(pools []string, excluded map[string]bool, match func(Account) bool, now time.Time) (time.Duration, bool, error) {
+	items, revision, err := p.repository.AccountSnapshot()
+	if err != nil {
+		return 0, false, fmt.Errorf("load accounts: %w", err)
+	}
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.syncAccountsLocked(items, revision)
 
 	var minRemaining time.Duration
 	found := false
@@ -324,7 +334,7 @@ func (p *Pool) CooldownOnlyRemaining(pools []string, excluded map[string]bool, m
 			found = true
 		}
 	}
-	return minRemaining, found
+	return minRemaining, found, nil
 }
 
 func (p *Pool) available(account Account, pools []string, now time.Time) bool {

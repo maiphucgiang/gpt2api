@@ -836,14 +836,17 @@ func (s *Server) serveMediaFile(w http.ResponseWriter, r *http.Request, root, ki
 		}
 		http.ServeFile(w, r, path)
 	}
+	isRegularMediaFile := func(path string) bool {
+		info, err := os.Lstat(path)
+		return err == nil && info.Mode().IsRegular()
+	}
 
 	for _, ext := range extensions {
 		path := filepath.Join(root, id+ext)
 		if !isWithin(root, path) {
 			continue
 		}
-		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() {
+		if !isRegularMediaFile(path) {
 			continue
 		}
 		serve(path)
@@ -859,6 +862,9 @@ func (s *Server) serveMediaFile(w http.ResponseWriter, r *http.Request, root, ki
 		}
 		path := filepath.Join(root, entry.Name())
 		if !isWithin(root, path) {
+			continue
+		}
+		if !isRegularMediaFile(path) {
 			continue
 		}
 		serve(path)

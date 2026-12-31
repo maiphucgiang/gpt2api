@@ -194,6 +194,59 @@ func TestServeMediaFileFallsBackToUppercaseExtension(t *testing.T) {
 	}
 }
 
+func TestServeMediaFileRejectsSymlinksOutsideMediaRoot(t *testing.T) {
+	server, cfg := newMediaFileTestServer(t)
+	secret := []byte("TOP_SECRET_OUTSIDE_ROOT")
+	secretPath := filepath.Join(cfg.RootDir, "secret.txt")
+	if err := os.WriteFile(secretPath, secret, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	imageID := strings.Repeat("a", 31) + "1"
+	uppercaseImageID := strings.Repeat("b", 31) + "2"
+	videoID := strings.Repeat("c", 31) + "3"
+	realImageID := strings.Repeat("d", 31) + "4"
+	cases := []struct {
+		name     string
+		root     string
+		filename string
+		url      string
+	}{
+		{name: "image", root: cfg.ImageDataDir, filename: imageID + ".png", url: "/v1/files/image?id=" + imageID},
+		{name: "uppercase image", root: cfg.ImageDataDir, filename: uppercaseImageID + ".PNG", url: "/v1/files/image?id=" + uppercaseImageID},
+		{name: "video", root: cfg.VideoDataDir, filename: videoID + ".mp4", url: "/v1/files/video?id=" + videoID},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(tc.root, tc.filename)
+			if err := os.Symlink(secretPath, path); err != nil {
+				t.Fatal(err)
+			}
+
+			response := mediaFileTestRequest(server, tc.url)
+			if response.Code != http.StatusNotFound {
+				t.Fatalf("status = %d, want %d", response.Code, http.StatusNotFound)
+			}
+			if bytes.Contains(response.Body.Bytes(), secret) {
+				t.Fatal("secret bytes were served through a symlink")
+			}
+		})
+	}
+
+	body := []byte("real image bytes")
+	if err := os.WriteFile(filepath.Join(cfg.ImageDataDir, realImageID+".png"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	response := mediaFileTestRequest(server, "/v1/files/image?id="+realImageID)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+	}
+	if !bytes.Equal(response.Body.Bytes(), body) {
+		t.Fatalf("response body = %q, want %q", response.Body.Bytes(), body)
+	}
+}
+
 func TestServeMediaFileVideoIgnoresMetaJSON(t *testing.T) {
 	server, cfg := newMediaFileTestServer(t)
 	id := "cccccccccccccccc"

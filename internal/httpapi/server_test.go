@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -242,5 +243,72 @@ func TestAccountStatusCategoryDoesNotTreatTransientMarkersAsAbnormal(t *testing.
 	}
 	if category := accountStatusCategory(account); category != "normal" {
 		t.Fatalf("expected transient markers to remain normal, got %q", category)
+	}
+}
+
+func TestSettingsPostReportsRestartBoundary(t *testing.T) {
+	t.Run("proxy changes are hot reloaded", func(t *testing.T) {
+		server := New(adminTestConfig(t.TempDir()))
+		defer server.Close()
+
+		response := adminRequest(server.Handler(), http.MethodPost, "/api/settings", strings.NewReader(`{"proxy":"http://proxy.example.test:8080"}`))
+		if response.Code != http.StatusOK {
+			t.Fatalf("settings update returned %d: %s", response.Code, response.Body.String())
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if boolValue(payload["requires_restart"], true) {
+			t.Fatalf("proxy-only update unexpectedly requires restart: %#v", payload)
+		}
+		if stringValue(payload["runtime"]) != "go" || stringValue(mapValue(payload["config"])["proxy"]) != "http://proxy.example.test:8080" {
+			t.Fatalf("settings response lost existing fields: %#v", payload)
+		}
+	})
+
+	for _, test := range []struct {
+		name  string
+		body  string
+		key   string
+		value string
+	}{
+		{name: "base url compatibility key", body: `{"base_url":"https://files.example.test"}`, key: "base_url", value: "https://files.example.test"},
+		{name: "image poll timeout compatibility key", body: `{"image_poll_timeout_secs":240}`, key: "image_poll_timeout_secs", value: "240"},
+		{name: "image account concurrency", body: `{"image_account_concurrency":3}`, key: "image_account_concurrency", value: "3"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := New(adminTestConfig(t.TempDir()))
+			defer server.Close()
+
+			response := adminRequest(server.Handler(), http.MethodPost, "/api/settings", strings.NewReader(test.body))
+			if response.Code != http.StatusOK {
+				t.Fatalf("settings update returned %d: %s", response.Code, response.Body.String())
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if !boolValue(payload["requires_restart"], false) {
+				t.Fatalf("config update did not require restart: %#v", payload)
+			}
+			if stringValue(payload["runtime"]) != "go" {
+				t.Fatalf("unexpected runtime: %#v", payload)
+			}
+
+			stored, err := server.store.Config()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.key == "base_url" {
+				if stringValue(stored[test.key]) != test.value {
+					t.Fatalf("stored %s = %q, want %q", test.key, stringValue(stored[test.key]), test.value)
+				}
+				return
+			}
+			if intValue(stored[test.key]) != intValue(test.value) {
+				t.Fatalf("stored %s = %v, want %s", test.key, stored[test.key], test.value)
+			}
+		})
 	}
 }

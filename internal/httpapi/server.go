@@ -34,6 +34,30 @@ import (
 	"github.com/maiphucgiang/gpt2api/internal/store"
 )
 
+// These config.json keys are read while building the server and are not hot-reloaded.
+// Proxy keys are intentionally absent because refreshProxyRuntime applies them immediately;
+// static auth aliases are included because auth.Validator caches cfg.APIKey and cfg.AdminKey,
+// while dynamic keys are loaded from auth_keys.json.
+var settingsRestartRequiredKeys = map[string]struct{}{
+	"auth-key": {}, "api_key": {}, "app_key": {}, "admin_key": {},
+	"public_base_url": {}, "base_url": {},
+	"upstream_url": {}, "upstream_api_key": {}, "flaresolverr_url": {},
+	"request_timeout_seconds": {}, "image_poll_timeout_secs": {},
+	"chat_max_retries":          {},
+	"image_account_concurrency": {}, "image_max_concurrency": {}, "image_retention_days": {},
+	"image_task_workers": {}, "image_task_queue_size": {}, "image_task_retention_hours": {},
+	"editable_reasoning_effort": {}, "clearance_enabled": {}, "clearance_timeout_seconds": {},
+}
+
+func settingsRequireRestart(updates map[string]any) bool {
+	for key := range updates {
+		if _, ok := settingsRestartRequiredKeys[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 type Server struct {
 	cfg                     config.Config
 	auth                    *auth.Validator
@@ -1589,7 +1613,11 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error(), "server_error")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"runtime": "go", "config": current})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"runtime":          "go",
+			"config":           current,
+			"requires_restart": settingsRequireRestart(updates),
+		})
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed", "invalid_request_error")
 	}

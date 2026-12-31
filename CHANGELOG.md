@@ -4,6 +4,8 @@
 
 ### 配置
 
+- WebUI 保存的 `base_url` 现在兼容 Go 配置键 `public_base_url`；`image_poll_timeout_secs` 兼容 `request_timeout_seconds`，映射到统一 `RequestTimeout` 并保留 10–300 秒限制。该值同时作为 HTTP 客户端超时、图片轮询上限和图片总预算的基准；非空的对应环境变量仍优先于配置文件。
+- `POST /api/settings` 现在始终返回布尔字段 `requires_restart`，保存需要服务启动时读取的配置时标为 `true`，只保存代理配置时标为 `false`；当前 Go 后端不消费部分旧版图片轮询、settle、并发生成和错误提示键。
 - 配置 `GO_PUBLIC_BASE_URL` 时，通过回环、localhost 或私网 IP 地址直接请求接口的客户端，返回的图片链接优先使用请求自身的内网地址；公网域名请求仍返回配置的 `GO_PUBLIC_BASE_URL`。
 
 ### 图片

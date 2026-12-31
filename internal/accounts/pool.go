@@ -303,12 +303,42 @@ func RetryAfterDuration(err error) time.Duration {
 	return time.Duration(amount) * time.Minute
 }
 
+// CooldownOnlyRemaining reports the shortest active memory cooldown among otherwise available matching accounts.
+func (p *Pool) CooldownOnlyRemaining(pools []string, excluded map[string]bool, match func(Account) bool, now time.Time) (time.Duration, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	var minRemaining time.Duration
+	found := false
+	for _, account := range p.accounts {
+		if excluded[account.Token] || (match != nil && !match(account)) {
+			continue
+		}
+		until := p.cooldowns[account.Token]
+		remaining := until.Sub(now)
+		if remaining <= 0 || !p.availableState(account, pools, now, true) {
+			continue
+		}
+		if !found || remaining < minRemaining {
+			minRemaining = remaining
+			found = true
+		}
+	}
+	return minRemaining, found
+}
+
 func (p *Pool) available(account Account, pools []string, now time.Time) bool {
+	return p.availableState(account, pools, now, false)
+}
+
+func (p *Pool) availableState(account Account, pools []string, now time.Time, ignoreMemoryCooldown bool) bool {
 	if !poolAllowed(account.Pool, pools) {
 		return false
 	}
-	if until := p.cooldowns[account.Token]; until.After(now) {
-		return false
+	if !ignoreMemoryCooldown {
+		if until := p.cooldowns[account.Token]; until.After(now) {
+			return false
+		}
 	}
 	status := strings.ToLower(strings.TrimSpace(stringValue(account.Fields["status"])))
 	if !boolValue(account.Fields["enabled"], true) {

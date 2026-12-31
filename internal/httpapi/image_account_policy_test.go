@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/maiphucgiang/gpt2api/internal/accounts"
 )
 
 func imageAccountPolicyFixture(id, token, plan string, active bool, checked time.Time) map[string]any {
@@ -38,6 +40,18 @@ func newImageAccountPolicyServer(t *testing.T, items ...map[string]any) *Server 
 		t.Fatal(err)
 	}
 	return server
+}
+
+func cooldownPaidImageAccount(t *testing.T, server *Server) {
+	t.Helper()
+	lease, err := server.accountPool.ReserveMatching(context.Background(), []string{"basic", "super", "heavy"}, nil, func(account accounts.Account) bool {
+		return account.Token == "paid-token"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.accountPool.Release(lease)
+	server.accountPool.Feedback(lease.Account, 504, errors.New("upstream timeout"))
 }
 
 func TestHighResolutionImageAccountPrefersPaid(t *testing.T) {
@@ -137,5 +151,154 @@ func TestHighResolutionImageAccountWaitsForBusyPaidAccount(t *testing.T) {
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected wait deadline, got %v", err)
+	}
+}
+
+func TestHighResolutionImageAccountWaitsForShortPaidCooldown(t *testing.T) {
+	originalGrace := highResolutionPaidCooldownGrace
+	highResolutionPaidCooldownGrace = 7 * time.Second
+	t.Cleanup(func() { highResolutionPaidCooldownGrace = originalGrace })
+
+	now := time.Now()
+	server := newImageAccountPolicyServer(t,
+		imageAccountPolicyFixture("free", "free-token", "free", false, now),
+		imageAccountPolicyFixture("paid", "paid-token", "plus", true, now),
+	)
+	cooldownPaidImageAccount(t, server)
+
+	started := time.Now()
+	lease, err := server.reserveOpenAIImageAccount(context.Background(), nil, "2048x1536")
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.accountPool.Release(lease)
+	if lease.Account.Token != "paid-token" {
+		t.Fatalf("selected %q after cooldown", lease.Account.Token)
+	}
+	if elapsed < 4*time.Second || elapsed >= 7*time.Second {
+		t.Fatalf("short cooldown was not awaited within grace: %v", elapsed)
+	}
+}
+
+func TestHighResolutionImageAccountFallsBackAfterPaidCooldownGrace(t *testing.T) {
+	originalGrace := highResolutionPaidCooldownGrace
+	highResolutionPaidCooldownGrace = 300 * time.Millisecond
+	t.Cleanup(func() { highResolutionPaidCooldownGrace = originalGrace })
+
+	now := time.Now()
+	server := newImageAccountPolicyServer(t,
+		imageAccountPolicyFixture("free", "free-token", "free", false, now),
+		imageAccountPolicyFixture("paid", "paid-token", "plus", true, now),
+	)
+	cooldownPaidImageAccount(t, server)
+
+	started := time.Now()
+	lease, err := server.reserveOpenAIImageAccount(context.Background(), nil, "2048x1536")
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.accountPool.Release(lease)
+	if lease.Account.Token != "free-token" {
+		t.Fatalf("selected %q after grace expired", lease.Account.Token)
+	}
+	if elapsed < 250*time.Millisecond || elapsed >= 3*time.Second {
+		t.Fatalf("cooldown grace duration = %v", elapsed)
+	}
+}
+
+func TestHighResolutionImageAccountDoesNotFallBackAfterParentCancellation(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		cancel func() (context.Context, context.CancelFunc)
+		want   error
+	}{
+		{
+			name: "deadline",
+			cancel: func() (context.Context, context.CancelFunc) {
+				return context.WithTimeout(context.Background(), 100*time.Millisecond)
+			},
+			want: context.DeadlineExceeded,
+		},
+		{
+			name: "manual cancel",
+			cancel: func() (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				go func() {
+					time.Sleep(100 * time.Millisecond)
+					cancel()
+				}()
+				return ctx, cancel
+			},
+			want: context.Canceled,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			now := time.Now()
+			server := newImageAccountPolicyServer(t,
+				imageAccountPolicyFixture("free", "free-token", "free", false, now),
+				imageAccountPolicyFixture("paid", "paid-token", "plus", true, now),
+			)
+			cooldownPaidImageAccount(t, server)
+
+			ctx, cancel := test.cancel()
+			defer cancel()
+			lease, err := server.reserveOpenAIImageAccount(ctx, nil, "2048x1536")
+			if lease != nil {
+				server.accountPool.Release(lease)
+				t.Fatalf("parent cancellation returned %q instead of an error", lease.Account.Token)
+			}
+			if !errors.Is(err, test.want) {
+				t.Fatalf("expected %v, got %v", test.want, err)
+			}
+		})
+	}
+}
+
+func TestStandardResolutionImageAccountDoesNotWaitForPaidCooldown(t *testing.T) {
+	now := time.Now()
+	server := newImageAccountPolicyServer(t,
+		imageAccountPolicyFixture("free", "free-token", "free", false, now),
+		imageAccountPolicyFixture("paid", "paid-token", "plus", true, now),
+	)
+	cooldownPaidImageAccount(t, server)
+
+	started := time.Now()
+	lease, err := server.reserveOpenAIImageAccount(context.Background(), nil, "1024x1024")
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.accountPool.Release(lease)
+	if lease.Account.Token != "free-token" {
+		t.Fatalf("selected %q for standard resolution", lease.Account.Token)
+	}
+	if elapsed >= time.Second {
+		t.Fatalf("standard resolution waited for cooldown: %v", elapsed)
+	}
+}
+
+func TestHighResolutionImageAccountDoesNotWaitForRateLimitedPaidAccount(t *testing.T) {
+	now := time.Now()
+	paid := imageAccountPolicyFixture("paid", "paid-token", "plus", true, now)
+	paid["status"] = "限流"
+	server := newImageAccountPolicyServer(t,
+		imageAccountPolicyFixture("free", "free-token", "free", false, now),
+		paid,
+	)
+
+	started := time.Now()
+	lease, err := server.reserveOpenAIImageAccount(context.Background(), nil, "2048x1536")
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.accountPool.Release(lease)
+	if lease.Account.Token != "free-token" {
+		t.Fatalf("selected %q with a rate-limited paid account", lease.Account.Token)
+	}
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("rate-limited account triggered cooldown grace: %v", elapsed)
 	}
 }

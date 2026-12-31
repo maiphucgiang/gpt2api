@@ -99,6 +99,9 @@ go build -mod=readonly -o bin/gpt2api ./cmd/gpt2api
 | | `GPT2API_DATA_DIR` | 持久化目录，默认 `data` |
 | | `GO_LISTEN_ADDR` | 监听地址 |
 | `public_base_url` | `GO_PUBLIC_BASE_URL` | 返回文件链接使用的公网地址；本地/内网直连优先使用请求地址 |
+| `request_timeout_seconds` | `GO_REQUEST_TIMEOUT_SECONDS` | 统一请求超时和图片轮询超时基准，范围 10–300 秒 |
+| `image_account_concurrency` | `GO_IMAGE_ACCOUNT_CONCURRENCY` | 单个图片账号的并发上限 |
+| `chat_max_retries` | `GO_CHAT_MAX_RETRIES` | 聊天、搜索和图片请求的账号重试次数 |
 | `proxy.proxy_url` / `proxy.proxy_pool` | `GO_PROXY_URL` / `GO_PROXY_POOL` | 默认代理或代理池 |
 | `image_max_concurrency` | `GO_IMAGE_MAX_CONCURRENCY` | 图片全局并发上限 |
 | `image_retention_days` | `GO_IMAGE_RETENTION_DAYS` | 图片保留天数，默认 1 天 |
@@ -110,6 +113,13 @@ go build -mod=readonly -o bin/gpt2api ./cmd/gpt2api
 | | `GO_IMAGE_SCHEDULER_KEY` | 源码运行的内部调度密钥；Compose 使用 `IMAGE_SCHEDULER_INTERNAL_KEY` 映射 |
 
 `GO_CONFIG_PATH`、`GO_ACCOUNTS_PATH`、`GO_AUTH_KEYS_PATH`、`GO_REGISTER_PATH` 可覆盖具体路径。默认配置写入 `data/config.json`；首次运行可复制旧根目录 `config.json`，不覆盖已有数据配置。历史认证环境变量仍可作为回退。
+
+后台配置保存与生效规则如下：
+
+- `public_base_url` 兼容 WebUI 的 `base_url`；`request_timeout_seconds` 兼容 WebUI 的 `image_poll_timeout_secs`。后者映射到统一的 `RequestTimeout`，受 10–300 秒限制，同时作为 HTTP 客户端超时、单次轮询上限和图片总预算的基准。`image_account_concurrency`、`image_max_concurrency`、`image_retention_days`、`chat_max_retries` 及图片任务配置保存后，均需重启服务才会完整应用。
+- 非空的 `GO_PUBLIC_BASE_URL`、`GO_REQUEST_TIMEOUT_SECONDS` 等环境变量优先于配置文件，后台保存不会覆盖这些环境变量。代理配置由 `refreshProxyRuntime` 热更新。
+- `POST /api/settings` 的响应始终包含布尔字段 `requires_restart`。本次更新包含需要启动时读取的配置键时该字段为 `true`，只更新代理键时为 `false`；返回中的 `runtime` 和 `config` 字段保持不变。
+- 部分旧版界面遗留键仍可能被保存，但当前 Go 后端不读取 `image_poll_interval_secs`、`image_poll_initial_wait_secs`、`image_stream_timeout_secs`、`image_remove_conversation_after_result`、`image_settle_enabled`、`image_check_before_hit_enabled`、`image_settle_secs`、`image_timeout_retry_secs`、`image_parallel_generation`、`image_error_friendly_enabled` 和 `image_error_messages`；设置这些键不会改变 Go 后端行为。
 
 宿主机端口、镜像、UID/GID、时区、图片网关和邮箱参数不是 Go 应用 JSON 字段，用 Compose 默认值或命令行覆盖：`GPT2API_PORT`、`GPT2API_BIND`、`GPT2API_IMAGE`、`GPT2API_UID`、`GPT2API_GID`、`TZ`、`IMAGE_GATEWAY_PORT`、`IMAGE_SCHEDULER_INTERNAL_KEY`、`ICLOUD_PRIVACY_MAIL_API_KEY`。
 

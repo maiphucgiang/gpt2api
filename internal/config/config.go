@@ -274,13 +274,17 @@ func applyFileConfig(cfg *Config, values map[string]any) {
 		cfg.FlareSolverrURL = strings.TrimRight(firstString(values, "flaresolverr_url"), "/")
 	}
 	if !envSet("GO_PUBLIC_BASE_URL") {
-		if publicBase := firstString(values, "public_base_url"); publicBase != "" {
+		if publicBase := firstString(values, "public_base_url", "base_url"); publicBase != "" {
 			cfg.PublicBaseURL = publicBase
 			_ = os.Setenv("GO_PUBLIC_BASE_URL", publicBase)
 		}
 	}
 	if !envSet("GO_REQUEST_TIMEOUT_SECONDS") {
-		if value, ok := fileInt(values, "request_timeout_seconds"); ok {
+		value, ok := fileInt(values, "request_timeout_seconds")
+		if !ok {
+			value, ok = fileInt(values, "image_poll_timeout_secs")
+		}
+		if ok {
 			cfg.RequestTimeout = time.Duration(clampInt(value, 10, 300)) * time.Second
 		}
 	}

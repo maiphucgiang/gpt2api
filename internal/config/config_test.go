@@ -179,3 +179,84 @@ func TestRuntimeEnvOverridesConfigJSON(t *testing.T) {
 		t.Fatalf("env did not override: timeout=%v base=%q", cfg.RequestTimeout, cfg.PublicBaseURL)
 	}
 }
+
+func loadConfigForCompatibility(t *testing.T, raw, publicBaseEnv, requestTimeoutEnv string) Config {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("GO_CONFIG_PATH", "")
+	t.Setenv("GPT2API_DATA_DIR", "data")
+	t.Setenv("GO_PUBLIC_BASE_URL", publicBaseEnv)
+	t.Setenv("GO_REQUEST_TIMEOUT_SECONDS", requestTimeoutEnv)
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "config.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestFileConfigCompatibilityAliases(t *testing.T) {
+	t.Run("base_url fallback synchronizes environment", func(t *testing.T) {
+		cfg := loadConfigForCompatibility(t, `{"base_url":"https://compat.example.test"}`, "", "")
+		if cfg.PublicBaseURL != "https://compat.example.test" || os.Getenv("GO_PUBLIC_BASE_URL") != "https://compat.example.test" {
+			t.Fatalf("base_url was not applied: cfg=%q env=%q", cfg.PublicBaseURL, os.Getenv("GO_PUBLIC_BASE_URL"))
+		}
+	})
+
+	t.Run("public_base_url takes precedence", func(t *testing.T) {
+		cfg := loadConfigForCompatibility(t, `{"public_base_url":"https://canonical.example.test","base_url":"https://compat.example.test"}`, "", "")
+		if cfg.PublicBaseURL != "https://canonical.example.test" {
+			t.Fatalf("canonical public base was not preferred: %q", cfg.PublicBaseURL)
+		}
+	})
+
+	t.Run("environment public base takes precedence", func(t *testing.T) {
+		cfg := loadConfigForCompatibility(t, `{"base_url":"https://compat.example.test"}`, "https://env.example.test", "")
+		if cfg.PublicBaseURL != "https://env.example.test" || os.Getenv("GO_PUBLIC_BASE_URL") != "https://env.example.test" {
+			t.Fatalf("environment public base was overwritten: cfg=%q env=%q", cfg.PublicBaseURL, os.Getenv("GO_PUBLIC_BASE_URL"))
+		}
+	})
+
+	t.Run("image poll timeout is a fallback", func(t *testing.T) {
+		cfg := loadConfigForCompatibility(t, `{"image_poll_timeout_secs":240}`, "", "")
+		if cfg.RequestTimeout != 240*time.Second {
+			t.Fatalf("image poll timeout was not applied: %v", cfg.RequestTimeout)
+		}
+	})
+
+	t.Run("request timeout takes precedence", func(t *testing.T) {
+		cfg := loadConfigForCompatibility(t, `{"request_timeout_seconds":90,"image_poll_timeout_secs":240}`, "", "")
+		if cfg.RequestTimeout != 90*time.Second {
+			t.Fatalf("canonical request timeout was not preferred: %v", cfg.RequestTimeout)
+		}
+	})
+
+	for _, test := range []struct {
+		name string
+		raw  string
+		want time.Duration
+	}{
+		{name: "upper clamp", raw: `{"image_poll_timeout_secs":301}`, want: 300 * time.Second},
+		{name: "lower clamp", raw: `{"image_poll_timeout_secs":9}`, want: 10 * time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := loadConfigForCompatibility(t, test.raw, "", "")
+			if cfg.RequestTimeout != test.want {
+				t.Fatalf("request timeout = %v, want %v", cfg.RequestTimeout, test.want)
+			}
+		})
+	}
+
+	t.Run("environment request timeout takes precedence", func(t *testing.T) {
+		cfg := loadConfigForCompatibility(t, `{"image_poll_timeout_secs":240}`, "", "120")
+		if cfg.RequestTimeout != 120*time.Second {
+			t.Fatalf("environment request timeout was overwritten: %v", cfg.RequestTimeout)
+		}
+	})
+}

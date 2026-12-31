@@ -65,6 +65,255 @@ func TestOpenAIImageResolvePreservesGIF(t *testing.T) {
 	}
 }
 
+func newMediaFileTestServer(t *testing.T) (*Server, config.Config) {
+	t.Helper()
+	cfg := adminTestConfig(t.TempDir())
+	server := New(cfg)
+	t.Cleanup(func() { _ = server.Close() })
+	for _, directory := range []string{cfg.ImageDataDir, cfg.VideoDataDir} {
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return server, cfg
+}
+
+func mediaFileTestRequest(server *Server, path string) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+	return response
+}
+
+func TestServeMediaFileFindsCommonImageExtensions(t *testing.T) {
+	server, cfg := newMediaFileTestServer(t)
+	cases := []struct {
+		id          string
+		ext         string
+		contentType string
+		body        []byte
+	}{
+		{id: "1111111111111111", ext: ".png", contentType: "image/png", body: []byte("png bytes")},
+		{id: "2222222222222222", ext: ".jpg", contentType: "image/jpeg", body: []byte("jpg bytes")},
+		{id: "3333333333333333", ext: ".webp", contentType: "image/webp", body: []byte("webp bytes")},
+		{id: "4444444444444444", ext: ".gif", contentType: "image/gif", body: []byte("gif bytes")},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.ext[1:], func(t *testing.T) {
+			path := filepath.Join(cfg.ImageDataDir, tc.id+tc.ext)
+			metaPath := path + ".meta.json"
+			meta := []byte(`{"source":"test"}`)
+			if err := os.WriteFile(path, tc.body, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(metaPath, meta, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			response := mediaFileTestRequest(server, "/v1/files/image?id="+tc.id)
+			if response.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+			}
+			if got := response.Header().Get("Content-Type"); got != tc.contentType {
+				t.Fatalf("Content-Type = %q, want %q", got, tc.contentType)
+			}
+			if !bytes.Equal(response.Body.Bytes(), tc.body) {
+				t.Fatalf("response body = %q, want %q", response.Body.Bytes(), tc.body)
+			}
+			storedMeta, err := os.ReadFile(metaPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(storedMeta, meta) {
+				t.Fatalf("metadata changed: got %q, want %q", storedMeta, meta)
+			}
+		})
+	}
+}
+
+func TestServeMediaFileDoesNotServeMetaJSON(t *testing.T) {
+	server, cfg := newMediaFileTestServer(t)
+	id := "aaaaaaaaaaaaaaaa"
+	metaPath := filepath.Join(cfg.ImageDataDir, id+".png.meta.json")
+	meta := []byte(`{}`)
+	if err := os.WriteFile(metaPath, meta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	response := mediaFileTestRequest(server, "/v1/files/image?id="+id)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+	if bytes.Equal(response.Body.Bytes(), meta) {
+		t.Fatal("metadata bytes were served as the image")
+	}
+	storedMeta, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(storedMeta, meta) {
+		t.Fatalf("metadata changed: got %q, want %q", storedMeta, meta)
+	}
+	entries, err := os.ReadDir(cfg.ImageDataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(metaPath) {
+		t.Fatalf("unexpected directory entries: %#v", entries)
+	}
+}
+
+func TestServeMediaFileFallsBackToUppercaseExtension(t *testing.T) {
+	server, cfg := newMediaFileTestServer(t)
+	id := "bbbbbbbbbbbbbbbb"
+	path := filepath.Join(cfg.ImageDataDir, id+".PNG")
+	metaPath := path + ".meta.json"
+	body := []byte("historical PNG bytes")
+	meta := []byte(`{"source":"test"}`)
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(metaPath, meta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	response := mediaFileTestRequest(server, "/v1/files/image?id="+id)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+	}
+	if !bytes.Equal(response.Body.Bytes(), body) {
+		t.Fatalf("response body = %q, want %q", response.Body.Bytes(), body)
+	}
+	storedMeta, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(storedMeta, meta) {
+		t.Fatalf("metadata changed: got %q, want %q", storedMeta, meta)
+	}
+}
+
+func TestServeMediaFileRejectsSymlinksOutsideMediaRoot(t *testing.T) {
+	server, cfg := newMediaFileTestServer(t)
+	secret := []byte("TOP_SECRET_OUTSIDE_ROOT")
+	secretPath := filepath.Join(cfg.RootDir, "secret.txt")
+	if err := os.WriteFile(secretPath, secret, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	imageID := strings.Repeat("a", 31) + "1"
+	uppercaseImageID := strings.Repeat("b", 31) + "2"
+	videoID := strings.Repeat("c", 31) + "3"
+	realImageID := strings.Repeat("d", 31) + "4"
+	cases := []struct {
+		name     string
+		root     string
+		filename string
+		url      string
+	}{
+		{name: "image", root: cfg.ImageDataDir, filename: imageID + ".png", url: "/v1/files/image?id=" + imageID},
+		{name: "uppercase image", root: cfg.ImageDataDir, filename: uppercaseImageID + ".PNG", url: "/v1/files/image?id=" + uppercaseImageID},
+		{name: "video", root: cfg.VideoDataDir, filename: videoID + ".mp4", url: "/v1/files/video?id=" + videoID},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(tc.root, tc.filename)
+			if err := os.Symlink(secretPath, path); err != nil {
+				t.Fatal(err)
+			}
+
+			response := mediaFileTestRequest(server, tc.url)
+			if response.Code != http.StatusNotFound {
+				t.Fatalf("status = %d, want %d", response.Code, http.StatusNotFound)
+			}
+			if bytes.Contains(response.Body.Bytes(), secret) {
+				t.Fatal("secret bytes were served through a symlink")
+			}
+		})
+	}
+
+	body := []byte("real image bytes")
+	if err := os.WriteFile(filepath.Join(cfg.ImageDataDir, realImageID+".png"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	response := mediaFileTestRequest(server, "/v1/files/image?id="+realImageID)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+	}
+	if !bytes.Equal(response.Body.Bytes(), body) {
+		t.Fatalf("response body = %q, want %q", response.Body.Bytes(), body)
+	}
+}
+
+func TestServeMediaFileVideoIgnoresMetaJSON(t *testing.T) {
+	server, cfg := newMediaFileTestServer(t)
+	id := "cccccccccccccccc"
+	path := filepath.Join(cfg.VideoDataDir, id+".mp4")
+	metaPath := path + ".meta.json"
+	body := []byte("video bytes")
+	meta := []byte(`{"source":"test"}`)
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(metaPath, meta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	response := mediaFileTestRequest(server, "/v1/files/video?id="+id)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+	}
+	if got := response.Header().Get("Content-Type"); got != "video/mp4" {
+		t.Fatalf("Content-Type = %q, want video/mp4", got)
+	}
+	if !bytes.Equal(response.Body.Bytes(), body) {
+		t.Fatalf("response body = %q, want %q", response.Body.Bytes(), body)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	response = mediaFileTestRequest(server, "/v1/files/video?id="+id)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("metadata-only status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+	storedMeta, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(storedMeta, meta) {
+		t.Fatalf("metadata changed: got %q, want %q", storedMeta, meta)
+	}
+}
+
+func TestServeMediaFileDoesNotMatchLongerID(t *testing.T) {
+	server, cfg := newMediaFileTestServer(t)
+	id := "dddddddddddddddd"
+	if err := os.WriteFile(filepath.Join(cfg.ImageDataDir, id+"abc.png"), []byte("other image"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	response := mediaFileTestRequest(server, "/v1/files/image?id="+id)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+}
+
+func TestServeMediaFileRejectsInvalidFileID(t *testing.T) {
+	server, _ := newMediaFileTestServer(t)
+	for _, path := range []string{
+		"/v1/files/image?id=../etc",
+		"/v1/files/image?id=zzzzzzzzzzzzzzzzzz",
+	} {
+		response := mediaFileTestRequest(server, path)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want %d", path, response.Code, http.StatusBadRequest)
+		}
+	}
+}
+
 func TestImageEditsAlwaysReturnServerURL(t *testing.T) {
 	for _, requested := range []string{"", "url", "b64_json"} {
 		if actual := imageEditResponseFormat(requested); actual != "url" {

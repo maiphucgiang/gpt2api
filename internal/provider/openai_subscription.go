@@ -9,12 +9,8 @@ import (
 
 func subscriptionFields(info, account map[string]any) map[string]any {
 	_, workspace := accountpolicy.Identity(account)
-	plan := strings.ToLower(aiString(info, "plan_type"))
-	active := false
-	switch plan {
-	case "go", "plus", "pro", "prolite", "team", "business", "enterprise", "edu", "k12":
-		active = true
-	}
+	plan := strings.ToLower(strings.TrimSpace(aiString(info, "plan_type")))
+	active := accountpolicy.PaidSubscriptionPlan(plan)
 	entitlement, _ := info["entitlement"].(map[string]any)
 	active = active && entitlement["has_active_subscription"] == true
 	if info["is_deactivated"] == true {

@@ -28,10 +28,23 @@ func TestSubscriptionRequiresFreshWorkspaceEvidence(t *testing.T) {
 	if !SubscriptionEligible(base, now) {
 		t.Fatal("upstream paid subscription should not depend on editable type")
 	}
+	for _, plan := range []string{"prolite", "self_serve_business_prolite", "SELF_SERVE_BUSINESS_PROLITE", " self_serve_business_prolite "} {
+		t.Run("plan "+plan, func(t *testing.T) {
+			item := make(map[string]any)
+			for k, v := range base {
+				item[k] = v
+			}
+			item["subscription_plan"] = plan
+			if !SubscriptionEligible(item, now) {
+				t.Fatal("supported paid subscription should be eligible")
+			}
+		})
+	}
 	for name, change := range map[string]map[string]any{
 		"free":            {"type": "pro", "subscription_plan": "free"},
+		"empty":           {"subscription_plan": ""},
 		"unknown":         {"subscription_plan": "unknown"},
-		"inactive":        {"subscription_active": false},
+		"inactive":        {"subscription_plan": "self_serve_business_prolite", "subscription_active": false},
 		"stale":           {"subscription_checked_at": now.Add(-time.Hour).Format(time.RFC3339)},
 		"future":          {"subscription_checked_at": now.Add(time.Hour).Format(time.RFC3339)},
 		"other workspace": {"subscription_workspace_id": "other"},

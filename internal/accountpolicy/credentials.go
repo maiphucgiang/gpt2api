@@ -88,14 +88,22 @@ func Due(account map[string]any, now time.Time) bool {
 	return !exp.IsZero() && !exp.After(now.Add(5*time.Minute))
 }
 
+// PaidSubscriptionPlan reports whether plan is a supported paid subscription plan.
+func PaidSubscriptionPlan(plan string) bool {
+	switch strings.ToLower(strings.TrimSpace(plan)) {
+	case "go", "plus", "pro", "prolite", "team", "business", "enterprise", "edu", "k12", "self_serve_business_prolite":
+		return true
+	default:
+		return false
+	}
+}
+
 // SubscriptionEligible uses a recent upstream result for the selected workspace.
 func SubscriptionEligible(account map[string]any, now time.Time) bool {
 	if account["subscription_active"] != true {
 		return false
 	}
-	switch Text(account["subscription_plan"]) {
-	case "go", "plus", "pro", "prolite", "team", "business", "enterprise", "edu", "k12":
-	default:
+	if !PaidSubscriptionPlan(Text(account["subscription_plan"])) {
 		return false
 	}
 	checked, err := time.Parse(time.RFC3339, Text(account["subscription_checked_at"]))

@@ -10,6 +10,34 @@ import (
 	"time"
 )
 
+func TestIsHealthyOpenAIPlan(t *testing.T) {
+	tests := []struct {
+		name   string
+		status string
+		want   bool
+	}{
+		{name: "free", status: "free", want: true},
+		{name: "plus", status: "plus", want: true},
+		{name: "pro", status: "pro", want: true},
+		{name: "prolite", status: "prolite", want: true},
+		{name: "go", status: "go", want: true},
+		{name: "self serve business prolite", status: "self_serve_business_prolite", want: true},
+		{name: "uppercase and whitespace", status: "  SELF_SERVE_BUSINESS_PROLITE  ", want: true},
+		{name: "error", status: "error", want: false},
+		{name: "token dead", status: "token_dead", want: false},
+		{name: "unknown", status: "unknown", want: false},
+		{name: "empty", status: "", want: false},
+		{name: "whitespace", status: "  ", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isHealthyOpenAIPlan(tt.status); got != tt.want {
+				t.Fatalf("isHealthyOpenAIPlan(%q) = %t, want %t", tt.status, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestOpenAISurvivalRunUsesRealAccountEndpoints(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer survival-token" {

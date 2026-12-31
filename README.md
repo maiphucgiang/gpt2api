@@ -98,7 +98,7 @@ go build -mod=readonly -o bin/gpt2api ./cmd/gpt2api
 | `webui_key` | `GPT2API_WEBUI_KEY` | 可选的用户界面密钥 |
 | | `GPT2API_DATA_DIR` | 持久化目录，默认 `data` |
 | | `GO_LISTEN_ADDR` | 监听地址 |
-| `public_base_url` | `GO_PUBLIC_BASE_URL` | 返回文件链接使用的公网地址 |
+| `public_base_url` | `GO_PUBLIC_BASE_URL` | 返回文件链接使用的公网地址；本地/内网直连优先使用请求地址 |
 | `proxy.proxy_url` / `proxy.proxy_pool` | `GO_PROXY_URL` / `GO_PROXY_POOL` | 默认代理或代理池 |
 | `image_max_concurrency` | `GO_IMAGE_MAX_CONCURRENCY` | 图片全局并发上限 |
 | `image_retention_days` | `GO_IMAGE_RETENTION_DAYS` | 图片保留天数，默认 1 天 |

@@ -883,18 +883,40 @@ func isOpenAIAccount(account accounts.Account) bool {
 }
 
 func requestPublicBase(r *http.Request) string {
-	for _, key := range []string{"GO_PUBLIC_BASE_URL", "CHATGPT2API_BASE_URL"} {
-		if value := normalizePublicBaseURL(os.Getenv(key)); value != "" {
-			return value
-		}
-	}
 	trustRequestHeaders := trustRequestPublicBase()
 	if trustRequestHeaders {
 		if value := normalizePublicBaseURL(r.Header.Get("X-Public-Base-URL")); value != "" {
 			return value
 		}
 	}
-	host := ""
+
+	host := strings.TrimSpace(r.Host)
+	if host != "" {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		if trustRequestHeaders {
+			forwardedProto := strings.ToLower(firstHeaderValue(r, "X-Forwarded-Proto", "X-Scheme"))
+			if forwardedProto == "http" || forwardedProto == "https" {
+				scheme = forwardedProto
+			}
+		}
+		candidate := normalizePublicBaseURL(scheme + "://" + host)
+		if candidate != "" {
+			parsed, err := url.Parse(candidate)
+			if err == nil && parsed.Host == host && isLocalPublicHostname(parsed.Hostname()) {
+				return candidate
+			}
+		}
+	}
+
+	for _, key := range []string{"GO_PUBLIC_BASE_URL", "CHATGPT2API_BASE_URL"} {
+		if value := normalizePublicBaseURL(os.Getenv(key)); value != "" {
+			return value
+		}
+	}
+	host = ""
 	if trustRequestHeaders {
 		host = firstHeaderValue(r, "X-Forwarded-Host", "X-Host")
 	}

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -179,23 +180,221 @@ func TestRequestPublicBaseDoesNotTrustPublicHostByDefault(t *testing.T) {
 	t.Setenv("GO_PUBLIC_BASE_URL", "")
 	t.Setenv("CHATGPT2API_BASE_URL", "")
 	t.Setenv("GO_TRUST_REQUEST_PUBLIC_BASE", "false")
-	request := httptest.NewRequest(http.MethodGet, "http://attacker.example/v1/images/generations", nil)
-	request.Host = "attacker.example"
-	if value := requestPublicBase(request); value != "" {
-		t.Fatalf("expected empty public base, got %q", value)
+	t.Setenv("CHATGPT2API_TRUST_REQUEST_HOST", "false")
+
+	tests := []struct {
+		name string
+		host string
+		want string
+	}{
+		{name: "public host", host: "attacker.example", want: ""},
+		{name: "local host", host: "127.0.0.1:3000", want: "http://127.0.0.1:3000"},
 	}
-	request.Host = "127.0.0.1:3000"
-	if value := requestPublicBase(request); value != "http://127.0.0.1:3000" {
-		t.Fatalf("expected loopback public base, got %q", value)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "http://request.example/v1/images/generations", nil)
+			request.Host = tt.host
+			if value := requestPublicBase(request); value != tt.want {
+				t.Fatalf("requestPublicBase(%q) = %q, want %q", tt.host, value, tt.want)
+			}
+		})
+	}
+}
+
+func TestRequestPublicBaseLocalHostPreferredOverConfigured(t *testing.T) {
+	const configured = "https://image-2.elycyrene.net"
+	t.Setenv("GO_PUBLIC_BASE_URL", configured)
+	t.Setenv("CHATGPT2API_BASE_URL", "")
+	t.Setenv("GO_TRUST_REQUEST_PUBLIC_BASE", "false")
+	t.Setenv("CHATGPT2API_TRUST_REQUEST_HOST", "false")
+
+	tests := []struct {
+		name    string
+		host    string
+		want    string
+		secure  bool
+		headers map[string]string
+	}{
+		{name: "loopback", host: "127.0.0.1:3100", want: "http://127.0.0.1:3100"},
+		{name: "private IPv4", host: "10.99.0.6:3100", want: "http://10.99.0.6:3100"},
+		{name: "localhost", host: "localhost:3100", want: "http://localhost:3100"},
+		{name: "IPv6 loopback", host: "[::1]:3100", want: "http://[::1]:3100"},
+		{name: "local TLS", host: "127.0.0.1:3100", want: "https://127.0.0.1:3100", secure: true},
+		{
+			name: "untrusted forwarding headers",
+			host: "127.0.0.1:3100",
+			want: "http://127.0.0.1:3100",
+			headers: map[string]string{
+				"X-Public-Base-URL": "https://evil.example",
+				"X-Forwarded-Host":  "evil.example",
+				"X-Forwarded-Proto": "https",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "http://request.example/v1/images/generations", nil)
+			request.Host = tt.host
+			if tt.secure {
+				request.TLS = &tls.ConnectionState{}
+			}
+			for key, value := range tt.headers {
+				request.Header.Set(key, value)
+			}
+			if value := requestPublicBase(request); value != tt.want {
+				t.Fatalf("requestPublicBase(%q) = %q, want %q", tt.host, value, tt.want)
+			}
+		})
 	}
 }
 
 func TestRequestPublicBaseUsesConfiguredPublicURL(t *testing.T) {
-	t.Setenv("GO_PUBLIC_BASE_URL", "http://23.148.212.231:8000/")
+	const configured = "https://image-2.elycyrene.net"
+	t.Setenv("GO_PUBLIC_BASE_URL", configured)
 	t.Setenv("CHATGPT2API_BASE_URL", "")
-	request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3000/v1/images/generations", nil)
-	if value := requestPublicBase(request); value != "http://23.148.212.231:8000" {
-		t.Fatalf("expected configured public base, got %q", value)
+	t.Setenv("GO_TRUST_REQUEST_PUBLIC_BASE", "false")
+	t.Setenv("CHATGPT2API_TRUST_REQUEST_HOST", "false")
+
+	tests := []struct {
+		name string
+		host string
+	}{
+		{name: "configured public host", host: "image-2.elycyrene.net"},
+		{name: "untrusted public host", host: "attacker.example"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "http://request.example/v1/images/generations", nil)
+			request.Host = tt.host
+			if value := requestPublicBase(request); value != configured {
+				t.Fatalf("requestPublicBase(%q) = %q, want %q", tt.host, value, configured)
+			}
+		})
+	}
+}
+
+func TestRequestPublicBaseTrustedExplicitHeaderOverridesConfiguredURL(t *testing.T) {
+	t.Setenv("GO_PUBLIC_BASE_URL", "https://image-2.elycyrene.net")
+	t.Setenv("CHATGPT2API_BASE_URL", "")
+	t.Setenv("GO_TRUST_REQUEST_PUBLIC_BASE", "true")
+	t.Setenv("CHATGPT2API_TRUST_REQUEST_HOST", "false")
+
+	request := httptest.NewRequest(http.MethodGet, "http://request.example/v1/images/generations", nil)
+	request.Host = "127.0.0.1:3100"
+	request.Header.Set("X-Public-Base-URL", "https://override.example")
+	if value := requestPublicBase(request); value != "https://override.example" {
+		t.Fatalf("trusted explicit base = %q, want https://override.example", value)
+	}
+}
+
+func TestRequestPublicBaseTrustedForwardedProtoUsesLocalHost(t *testing.T) {
+	t.Setenv("GO_PUBLIC_BASE_URL", "https://image-2.elycyrene.net")
+	t.Setenv("CHATGPT2API_BASE_URL", "")
+	t.Setenv("GO_TRUST_REQUEST_PUBLIC_BASE", "true")
+	t.Setenv("CHATGPT2API_TRUST_REQUEST_HOST", "false")
+
+	tests := []struct {
+		name    string
+		headers map[string]string
+		want    string
+	}{
+		{
+			name: "forwarded proto",
+			headers: map[string]string{
+				"X-Forwarded-Host":  "evil.example",
+				"X-Forwarded-Proto": "https",
+			},
+			want: "https://127.0.0.1:3100",
+		},
+		{
+			name: "scheme alias",
+			headers: map[string]string{
+				"X-Forwarded-Host": "evil.example",
+				"X-Scheme":         "https",
+			},
+			want: "https://127.0.0.1:3100",
+		},
+		{
+			name: "invalid proto uses TLS scheme",
+			headers: map[string]string{
+				"X-Forwarded-Host":  "evil.example",
+				"X-Forwarded-Proto": "ftp",
+			},
+			want: "http://127.0.0.1:3100",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "http://request.example/v1/images/generations", nil)
+			request.Host = "127.0.0.1:3100"
+			for key, value := range tt.headers {
+				request.Header.Set(key, value)
+			}
+			if value := requestPublicBase(request); value != tt.want {
+				t.Fatalf("trusted local base = %q, want %q", value, tt.want)
+			}
+		})
+	}
+}
+
+func TestRequestPublicBaseRejectsHostConfusionAndInjection(t *testing.T) {
+	const configured = "https://image-2.elycyrene.net"
+	t.Setenv("GO_PUBLIC_BASE_URL", configured)
+	t.Setenv("CHATGPT2API_BASE_URL", "")
+	t.Setenv("GO_TRUST_REQUEST_PUBLIC_BASE", "false")
+	t.Setenv("CHATGPT2API_TRUST_REQUEST_HOST", "false")
+
+	tests := []struct {
+		name string
+		host string
+	}{
+		{name: "userinfo confusion", host: "127.0.0.1@evil.example"},
+		{name: "query injection", host: "127.0.0.1:3100?x=1"},
+		{name: "path injection", host: "127.0.0.1:3100/evil"},
+		{name: "empty host", host: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "http://request.example/v1/images/generations", nil)
+			request.Host = tt.host
+			value := requestPublicBase(request)
+			if value != configured {
+				t.Fatalf("requestPublicBase(%q) = %q, want configured fallback %q", tt.host, value, configured)
+			}
+			if strings.Contains(value, "evil.example") {
+				t.Fatalf("host confusion leaked into public base: %q", value)
+			}
+			if strings.Contains(value, "?") {
+				t.Fatalf("query leaked into public base: %q", value)
+			}
+		})
+	}
+}
+
+func TestRequestPublicBaseBuildsLocalImageURL(t *testing.T) {
+	t.Setenv("GO_PUBLIC_BASE_URL", "https://image-2.elycyrene.net")
+	t.Setenv("CHATGPT2API_BASE_URL", "")
+	t.Setenv("GO_TRUST_REQUEST_PUBLIC_BASE", "false")
+	t.Setenv("CHATGPT2API_TRUST_REQUEST_HOST", "false")
+
+	request := httptest.NewRequest(http.MethodGet, "http://request.example/v1/images/generations", nil)
+	request.Host = "127.0.0.1:3100"
+	publicBase := requestPublicBase(request)
+	client := provider.NewOpenAIImage("https://example.com", nil, nil, time.Second)
+	response, localURL, err := client.Resolve(
+		context.Background(),
+		accounts.Account{},
+		provider.ImageResult{Base64: base64.StdEncoding.EncodeToString(tinyPNG), MIME: "image/png"},
+		"url",
+		t.TempDir(),
+		publicBase,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "http://127.0.0.1:3100/v1/files/image?id="
+	if !strings.HasPrefix(response["url"], prefix) || response["url"] != localURL {
+		t.Fatalf("unexpected local image URL: response=%q local=%q", response["url"], localURL)
 	}
 }
 

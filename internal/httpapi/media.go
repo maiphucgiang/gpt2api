@@ -902,7 +902,11 @@ func requestPublicBase(r *http.Request) string {
 				scheme = forwardedProto
 			}
 		}
-		candidate := normalizePublicBaseURL(scheme + "://" + host)
+		prefix := ""
+		if trustRequestHeaders {
+			prefix = cleanForwardedPrefix(firstHeaderValue(r, "X-Forwarded-Prefix", "X-Script-Name"))
+		}
+		candidate := normalizePublicBaseURL(scheme + "://" + host + prefix)
 		if candidate != "" {
 			parsed, err := url.Parse(candidate)
 			if err == nil && parsed.Host == host && isLocalPublicHostname(parsed.Hostname()) {

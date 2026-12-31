@@ -337,6 +337,67 @@ func TestRequestPublicBaseTrustedForwardedProtoUsesLocalHost(t *testing.T) {
 	}
 }
 
+func TestRequestPublicBaseTrustedForwardedPrefixUsesLocalHost(t *testing.T) {
+	t.Setenv("GO_PUBLIC_BASE_URL", "https://public.example.com")
+	t.Setenv("CHATGPT2API_BASE_URL", "")
+	t.Setenv("GO_TRUST_REQUEST_PUBLIC_BASE", "true")
+	t.Setenv("CHATGPT2API_TRUST_REQUEST_HOST", "false")
+
+	tests := []struct {
+		name   string
+		header string
+		value  string
+	}{
+		{name: "forwarded prefix", header: "X-Forwarded-Prefix", value: "/upimg"},
+		{name: "forwarded prefix without leading slash", header: "X-Forwarded-Prefix", value: "upimg/"},
+		{name: "script name", header: "X-Script-Name", value: "/upimg"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "http://request.example/v1/images/generations", nil)
+			request.Host = "127.0.0.1:3100"
+			request.Header.Set(tt.header, tt.value)
+			if value := requestPublicBase(request); value != "http://127.0.0.1:3100/upimg" {
+				t.Fatalf("trusted local base with %s=%q = %q, want http://127.0.0.1:3100/upimg", tt.header, tt.value, value)
+			}
+		})
+	}
+}
+
+func TestRequestPublicBaseUntrustedForwardedPrefixDoesNotUseLocalPrefix(t *testing.T) {
+	t.Setenv("GO_PUBLIC_BASE_URL", "https://public.example.com")
+	t.Setenv("CHATGPT2API_BASE_URL", "")
+	t.Setenv("GO_TRUST_REQUEST_PUBLIC_BASE", "false")
+	t.Setenv("CHATGPT2API_TRUST_REQUEST_HOST", "false")
+
+	request := httptest.NewRequest(http.MethodGet, "http://request.example/v1/images/generations", nil)
+	request.Host = "127.0.0.1:3100"
+	request.Header.Set("X-Forwarded-Prefix", "/upimg")
+	if value := requestPublicBase(request); value != "http://127.0.0.1:3100" {
+		t.Fatalf("untrusted local base = %q, want http://127.0.0.1:3100", value)
+	}
+}
+
+func TestRequestPublicBaseTrustedForwardedPrefixRejectsUnsafeValues(t *testing.T) {
+	t.Setenv("GO_PUBLIC_BASE_URL", "https://public.example.com")
+	t.Setenv("CHATGPT2API_BASE_URL", "")
+	t.Setenv("GO_TRUST_REQUEST_PUBLIC_BASE", "true")
+	t.Setenv("CHATGPT2API_TRUST_REQUEST_HOST", "false")
+
+	for _, prefix := range []string{"/upimg/../private", "/upimg\\private"} {
+		request := httptest.NewRequest(http.MethodGet, "http://request.example/v1/images/generations", nil)
+		request.Host = "127.0.0.1:3100"
+		request.Header.Set("X-Forwarded-Prefix", prefix)
+		value := requestPublicBase(request)
+		if value != "http://127.0.0.1:3100" {
+			t.Fatalf("unsafe forwarded prefix %q produced %q, want http://127.0.0.1:3100", prefix, value)
+		}
+		if strings.Contains(value, "..") || strings.Contains(value, "\\") {
+			t.Fatalf("unsafe forwarded prefix %q leaked into %q", prefix, value)
+		}
+	}
+}
+
 func TestRequestPublicBaseRejectsHostConfusionAndInjection(t *testing.T) {
 	const configured = "https://image-2.elycyrene.net"
 	t.Setenv("GO_PUBLIC_BASE_URL", configured)

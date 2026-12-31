@@ -214,12 +214,10 @@ func (s *Server) finishSurvival(summary map[string]any) {
 	}
 }
 
+// Free accounts count as healthy separately; all other supported plans use the shared paid-subscription check.
 func isHealthyOpenAIPlan(status string) bool {
-	switch status {
-	case "free", "plus", "pro", "prolite", "team", "business", "enterprise", "edu", "k12":
-		return true
-	}
-	return false
+	normalized := strings.ToLower(strings.TrimSpace(status))
+	return normalized == "free" || accountpolicy.PaidSubscriptionPlan(normalized)
 }
 func sumCounts(values map[string]int) int {
 	total := 0

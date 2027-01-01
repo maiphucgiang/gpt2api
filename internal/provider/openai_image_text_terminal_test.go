@@ -275,6 +275,18 @@ func TestOpenAIImageTextOnlyCompletionAllowsTrailingEmptyMessage(t *testing.T) {
 	}
 }
 
+func TestOpenAIImageTextOnlyCompletionRejectsExplicitNullCurrentNode(t *testing.T) {
+	value := openAIImageTextOnlyConversation("finished_successfully", true, false)
+	value["current_node"] = nil
+	if reason := openAIImageTextOnlyCompletionReason(value); reason != "" {
+		t.Fatalf("explicit null current_node must not fall back to leaf: %q", reason)
+	}
+	delete(value, "current_node")
+	if reason := openAIImageTextOnlyCompletionReason(value); reason != openAIImageTextOnlyCompletionReasonValue {
+		t.Fatalf("absent current_node with unique leaf should still work: %q", reason)
+	}
+}
+
 func TestOpenAIImageTextOnlyCompletionRejectsUnresolvedCurrentNode(t *testing.T) {
 	value := openAIImageTextOnlyConversation("finished_successfully", true, false)
 	value["current_node"] = "nonexistent-node"

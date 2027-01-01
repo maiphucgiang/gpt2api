@@ -107,7 +107,7 @@ func openAIImageTextOnlyCompletion(value any) (string, string) {
 
 func openAIImageActiveBranch(root, mapping map[string]any) ([]openAIImageActiveMessage, bool) {
 	rawCurrentNode, exists := root["current_node"]
-	if exists && rawCurrentNode != nil {
+	if exists {
 		currentNode, ok := rawCurrentNode.(string)
 		if !ok {
 			return nil, false

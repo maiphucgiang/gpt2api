@@ -15,6 +15,7 @@ const highResolutionImageMaxEdge = 1920
 const highResolutionPaidCooldownWakePadding = 25 * time.Millisecond
 
 var highResolutionPaidCooldownGrace = 15 * time.Second
+var highResolutionPaidCooldownPollInterval = 500 * time.Millisecond
 var errPaidCooldownGraceTimeout = errors.New("paid cooldown grace timeout")
 
 func isHighResolutionImageSize(size string) bool {
@@ -39,22 +40,24 @@ func reserveWithCooldownGrace(
 	graceCtx, cancel := context.WithTimeout(ctx, graceMax)
 	defer cancel()
 
-	classifyReserveError := func(reserveErr error, retryUnavailable bool) error {
-		if err := ctx.Err(); err != nil {
-			return err
+	attemptPaid := func() (lease *accounts.Lease, reserveErr error, tickDeadline bool) {
+		tickBudget := highResolutionPaidCooldownPollInterval
+		if deadline, ok := graceCtx.Deadline(); ok {
+			if graceRemaining := time.Until(deadline); graceRemaining < tickBudget {
+				tickBudget = graceRemaining
+			}
 		}
-		if graceCtx.Err() != nil {
-			return errPaidCooldownGraceTimeout
-		}
-		if !errors.Is(reserveErr, accounts.ErrUnavailable) {
-			return reserveErr
-		}
-		if !retryUnavailable {
-			return accounts.ErrUnavailable
-		}
-		return nil
+		tickCtx, tickCancel := context.WithTimeout(graceCtx, tickBudget)
+		defer tickCancel()
+		lease, reserveErr = reservePaid(tickCtx)
+		tickDeadline = errors.Is(reserveErr, context.DeadlineExceeded) &&
+			tickCtx.Err() == context.DeadlineExceeded &&
+			ctx.Err() == nil &&
+			graceCtx.Err() == nil
+		return lease, reserveErr, tickDeadline
 	}
 
+	retriedUnavailableWithoutCooldown := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -68,22 +71,34 @@ func reserveWithCooldownGrace(
 			return nil, coolErr
 		}
 		if !ok {
-			lease, err := reservePaid(graceCtx)
-			if err == nil {
-				return lease, nil
-			}
-			return nil, classifyReserveError(err, false)
-		}
-
-		waitFor := remaining + highResolutionPaidCooldownWakePadding
-		if deadline, ok := graceCtx.Deadline(); ok && !time.Now().Add(waitFor).Before(deadline) {
-			<-graceCtx.Done()
+			lease, reserveErr, tickDeadline := attemptPaid()
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			return nil, errPaidCooldownGraceTimeout
+			if graceCtx.Err() != nil {
+				return nil, errPaidCooldownGraceTimeout
+			}
+			if reserveErr == nil {
+				return lease, nil
+			}
+			if errors.Is(reserveErr, accounts.ErrUnavailable) {
+				if retriedUnavailableWithoutCooldown {
+					return nil, accounts.ErrUnavailable
+				}
+				retriedUnavailableWithoutCooldown = true
+				continue
+			}
+			if tickDeadline {
+				continue
+			}
+			return nil, reserveErr
 		}
 
+		retriedUnavailableWithoutCooldown = false
+		waitFor := remaining + highResolutionPaidCooldownWakePadding
+		if waitFor > highResolutionPaidCooldownPollInterval {
+			waitFor = highResolutionPaidCooldownPollInterval
+		}
 		timer := time.NewTimer(waitFor)
 		select {
 		case <-timer.C:
@@ -91,13 +106,27 @@ func reserveWithCooldownGrace(
 		}
 		timer.Stop()
 
-		lease, err := reservePaid(graceCtx)
-		if err == nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if graceCtx.Err() != nil {
+			return nil, errPaidCooldownGraceTimeout
+		}
+
+		lease, reserveErr, tickDeadline := attemptPaid()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if graceCtx.Err() != nil {
+			return nil, errPaidCooldownGraceTimeout
+		}
+		if reserveErr == nil {
 			return lease, nil
 		}
-		if classifiedErr := classifyReserveError(err, true); classifiedErr != nil {
-			return nil, classifiedErr
+		if errors.Is(reserveErr, accounts.ErrUnavailable) || tickDeadline {
+			continue
 		}
+		return nil, reserveErr
 	}
 }
 
@@ -124,7 +153,7 @@ func (s *Server) reserveOpenAIImageAccount(ctx context.Context, excluded map[str
 		ctx,
 		highResolutionPaidCooldownGrace,
 		func() (time.Duration, bool, error) {
-			return s.accountPool.CooldownOnlyRemaining(pools, excluded, paid, time.Now())
+			return s.accountPool.CooldownOnlyRemaining(pools, excluded, paid, time.Now(), s.cfg.ImageAccountLimit)
 		},
 		func(reserveCtx context.Context) (*accounts.Lease, error) {
 			return s.accountPool.ReserveMatchingLimit(reserveCtx, pools, excluded, paid, s.cfg.ImageAccountLimit)

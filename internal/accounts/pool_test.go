@@ -78,7 +78,7 @@ func TestPoolCooldownOnlyRemainingReportsOnlyMemoryCooldown(t *testing.T) {
 
 	remaining, found, err := p.CooldownOnlyRemaining([]string{"basic"}, nil, func(account Account) bool {
 		return account.Token == lease.Account.Token
-	}, now)
+	}, now, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestPoolCooldownOnlyRemainingReportsOnlyMemoryCooldown(t *testing.T) {
 	p.mu.Lock()
 	delete(p.cooldowns, lease.Account.Token)
 	p.mu.Unlock()
-	remaining, found, err = p.CooldownOnlyRemaining([]string{"basic"}, nil, nil, time.Now())
+	remaining, found, err = p.CooldownOnlyRemaining([]string{"basic"}, nil, nil, time.Now(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,12 +103,39 @@ func TestPoolCooldownOnlyRemainingReportsOnlyMemoryCooldown(t *testing.T) {
 	if _, _, err := repository.UpdateAccount(lease.Account.Token, map[string]any{"status": "限流"}); err != nil {
 		t.Fatal(err)
 	}
-	remaining, found, err = p.CooldownOnlyRemaining([]string{"basic"}, nil, nil, time.Now())
+	remaining, found, err = p.CooldownOnlyRemaining([]string{"basic"}, nil, nil, time.Now(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if found || remaining != 0 {
 		t.Fatalf("rate-limited account was reported as cooldown-only: %v, found=%v", remaining, found)
+	}
+}
+
+func TestPoolCooldownOnlyRemainingIgnoresFullInflightAccount(t *testing.T) {
+	root := t.TempDir()
+	repository := store.New(filepath.Join(root, "accounts.json"), filepath.Join(root, "keys.json"), filepath.Join(root, "config.json"))
+	if err := repository.SaveAccounts([]map[string]any{{"access_token": "one", "pool": "basic", "enabled": true, "status": "正常"}}); err != nil {
+		t.Fatal(err)
+	}
+	p := New(repository)
+	lease, err := p.ReserveMatchingLimit(context.Background(), []string{"basic"}, nil, nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Release(lease)
+
+	now := time.Now()
+	p.mu.Lock()
+	p.cooldowns[lease.Account.Token] = now.Add(10 * time.Second)
+	p.mu.Unlock()
+
+	remaining, found, err := p.CooldownOnlyRemaining([]string{"basic"}, nil, nil, now, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found || remaining != 0 {
+		t.Fatalf("full inflight account was reported as cooldown-only: %v, found=%v", remaining, found)
 	}
 }
 

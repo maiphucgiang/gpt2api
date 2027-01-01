@@ -117,7 +117,7 @@ func (p *Pool) reserveMatching(ctx context.Context, pools []string, excluded map
 			} else if !p.available(account, pools, now) {
 				continue
 			}
-			inflight := p.inflight[accountLeaseKey(account)]
+			inflight := p.inflightForLocked(account)
 			if maxInflight > 0 && inflight >= maxInflight {
 				capacityBlocked = true
 				continue
@@ -156,6 +156,10 @@ func accountLeaseKey(account Account) string {
 		return "id:" + id
 	}
 	return "token:" + account.Token
+}
+
+func (p *Pool) inflightForLocked(account Account) int {
+	return p.inflight[accountLeaseKey(account)]
 }
 
 func (p *Pool) Release(lease *Lease) {
@@ -309,7 +313,7 @@ func (p *Pool) syncAccountsLocked(items []map[string]any, revision uint64) {
 }
 
 // CooldownOnlyRemaining reports the shortest active memory cooldown among otherwise available matching accounts.
-func (p *Pool) CooldownOnlyRemaining(pools []string, excluded map[string]bool, match func(Account) bool, now time.Time) (time.Duration, bool, error) {
+func (p *Pool) CooldownOnlyRemaining(pools []string, excluded map[string]bool, match func(Account) bool, now time.Time, maxInflight int) (time.Duration, bool, error) {
 	items, revision, err := p.repository.AccountSnapshot()
 	if err != nil {
 		return 0, false, fmt.Errorf("load accounts: %w", err)
@@ -323,6 +327,9 @@ func (p *Pool) CooldownOnlyRemaining(pools []string, excluded map[string]bool, m
 	found := false
 	for _, account := range p.accounts {
 		if excluded[account.Token] || (match != nil && !match(account)) {
+			continue
+		}
+		if maxInflight > 0 && p.inflightForLocked(account) >= maxInflight {
 			continue
 		}
 		until := p.cooldowns[account.Token]

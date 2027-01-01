@@ -108,22 +108,39 @@ func TestReserveWithCooldownGraceRetriesPaidSelectionWhenNoCooldown(t *testing.T
 func TestReserveWithCooldownGraceReturnsParentCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cancelTimer := time.AfterFunc(50*time.Millisecond, cancel)
-	defer cancelTimer.Stop()
 
 	calls := 0
-	lease, err := reserveWithCooldownGrace(
-		ctx,
-		time.Second,
-		func() (time.Duration, bool, error) { return 5 * time.Second, true, nil },
-		func(ctx context.Context) (*accounts.Lease, error) {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			calls++
-			return &accounts.Lease{}, nil
-		},
-	)
+	doneCh := make(chan struct{})
+	var lease *accounts.Lease
+	var err error
+	go func() {
+		lease, err = reserveWithCooldownGrace(
+			ctx,
+			time.Second,
+			func() (time.Duration, bool, error) { return 5 * time.Second, true, nil },
+			func(ctx context.Context) (*accounts.Lease, error) {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				calls++
+				return &accounts.Lease{}, nil
+			},
+		)
+		close(doneCh)
+	}()
+
+	select {
+	case <-doneCh:
+		t.Fatal("reserve returned before the parent context was canceled")
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	cancel()
+	select {
+	case <-doneCh:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("reserve did not return after the parent context was canceled")
+	}
 	if lease != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("parent cancellation = lease %p, error=%v", lease, err)
 	}
@@ -193,6 +210,47 @@ func TestReserveWithCooldownGraceReturnsUnexpectedReserveError(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("paid reserve was called %d times", calls)
+	}
+}
+
+func TestReserveWithCooldownGraceDetectsClearedCooldown(t *testing.T) {
+	originalPollInterval := highResolutionPaidCooldownPollInterval
+	highResolutionPaidCooldownPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { highResolutionPaidCooldownPollInterval = originalPollInterval })
+
+	want := &accounts.Lease{}
+	cooldownChecks := 0
+	reserveCalls := 0
+	started := time.Now()
+	lease, err := reserveWithCooldownGrace(
+		context.Background(),
+		time.Second,
+		func() (time.Duration, bool, error) {
+			cooldownChecks++
+			if cooldownChecks <= 2 {
+				return 5 * time.Second, true, nil
+			}
+			return 0, false, nil
+		},
+		func(ctx context.Context) (*accounts.Lease, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			reserveCalls++
+			if reserveCalls < 3 {
+				return nil, accounts.ErrUnavailable
+			}
+			return want, nil
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease != want || cooldownChecks != 3 || reserveCalls != 3 {
+		t.Fatalf("cleared cooldown recovery = lease %p, cooldown checks=%d, reserve calls=%d", lease, cooldownChecks, reserveCalls)
+	}
+	if elapsed := time.Since(started); elapsed >= 200*time.Millisecond {
+		t.Fatalf("cleared cooldown recovery took %v", elapsed)
 	}
 }
 

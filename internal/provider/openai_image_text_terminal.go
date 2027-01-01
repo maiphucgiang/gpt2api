@@ -110,9 +110,10 @@ func openAIImageActiveBranch(root, mapping map[string]any) ([]openAIImageActiveM
 		}
 		currentNode = strings.TrimSpace(currentNode)
 		if currentNode != "" {
-			if _, ok := mapping[currentNode]; ok {
-				return openAIImageBuildBranch(mapping, currentNode)
+			if _, ok := mapping[currentNode]; !ok {
+				return nil, false
 			}
+			return openAIImageBuildBranch(mapping, currentNode)
 		}
 	}
 
@@ -155,7 +156,15 @@ func openAIImageBuildBranch(mapping map[string]any, currentNode string) ([]openA
 		if !ok {
 			return nil, false
 		}
-		message, _ := node["message"].(map[string]any)
+		rawMessage, exists := node["message"]
+		var message map[string]any
+		if exists && rawMessage != nil {
+			var ok bool
+			message, ok = rawMessage.(map[string]any)
+			if !ok {
+				return nil, false
+			}
+		}
 		reverse = append(reverse, openAIImageActiveMessage{id: currentNode, message: message})
 		parent, ok := openAIImageParentID(node)
 		if !ok {

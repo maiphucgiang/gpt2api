@@ -275,6 +275,38 @@ func TestOpenAIImageTextOnlyCompletionAllowsTrailingEmptyMessage(t *testing.T) {
 	}
 }
 
+func TestOpenAIImageTextOnlyCompletionRejectsUnresolvedCurrentNode(t *testing.T) {
+	value := openAIImageTextOnlyConversation("finished_successfully", true, false)
+	value["current_node"] = "nonexistent-node"
+	if reason := openAIImageTextOnlyCompletionReason(value); reason != "" {
+		t.Fatalf("unresolved non-empty current_node must not fall back to leaf: %q", reason)
+	}
+	value["current_node"] = 123
+	if reason := openAIImageTextOnlyCompletionReason(value); reason != "" {
+		t.Fatalf("non-string current_node must not fall back to leaf: %q", reason)
+	}
+}
+
+func TestOpenAIImageTextOnlyCompletionRejectsNonObjectMessage(t *testing.T) {
+	value := openAIImageTextOnlyConversation("finished_successfully", true, false)
+	mapping := value["mapping"].(map[string]any)
+	mapping["weird-tail"] = map[string]any{"parent": "assistant", "message": "pending"}
+	value["current_node"] = "weird-tail"
+	if reason := openAIImageTextOnlyCompletionReason(value); reason != "" {
+		t.Fatalf("non-map trailing message must fail branch inspection: %q", reason)
+	}
+
+	// Non-map message on the parent chain itself must also fail.
+	value2 := openAIImageTextOnlyConversation("finished_successfully", true, false)
+	mapping2 := value2["mapping"].(map[string]any)
+	mapping2["broken-mid"] = map[string]any{"parent": "user", "message": []any{"partial"}}
+	assistantNode := mapping2["assistant"].(map[string]any)
+	assistantNode["parent"] = "broken-mid"
+	if reason := openAIImageTextOnlyCompletionReason(value2); reason != "" {
+		t.Fatalf("non-map message on branch chain must fail: %q", reason)
+	}
+}
+
 func TestOpenAIImageTextOnlyCompletionRejectsAmbiguousBranches(t *testing.T) {
 	value := map[string]any{
 		"mapping": map[string]any{

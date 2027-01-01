@@ -43,7 +43,7 @@ func (s *Server) readSubCredential(ctx context.Context, server externalSubServer
 }
 
 func fetchCPACredential(ctx context.Context, pool externalCPAPool, name string) (map[string]any, error) {
-	payload, _, err := remoteJSONContext(ctx, remoteClient(true), http.MethodGet, pool.BaseURL+"/v0/management/auth-files/download", map[string]string{"Authorization": "Bearer " + pool.SecretKey, "Accept": "application/json"}, url.Values{"name": []string{name}}, nil)
+	payload, _, err := remoteJSONContext(ctx, remoteClient(true), http.MethodGet, pool.BaseURL+"/v8/management/credentials/download", map[string]string{"Authorization": "Bearer " + pool.SecretKey, "Accept": "application/json"}, url.Values{"name": []string{name}}, nil)
 	if err != nil {
 		return nil, errors.New("CPA credential download failed")
 	}

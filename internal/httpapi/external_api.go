@@ -176,7 +176,7 @@ func (s *Server) updateCPAJob(id string, job map[string]any) error {
 }
 
 func (s *Server) cpaRemoteFiles(pool externalCPAPool) ([]map[string]any, error) {
-	payload, _, err := remoteJSON(remoteClient(true), http.MethodGet, pool.BaseURL+"/v0/management/auth-files", map[string]string{"Authorization": "Bearer " + pool.SecretKey, "Accept": "application/json"}, url.Values{}, nil)
+	payload, _, err := remoteJSON(remoteClient(true), http.MethodGet, pool.BaseURL+"/v8/management/credentials", map[string]string{"Authorization": "Bearer " + pool.SecretKey, "Accept": "application/json"}, url.Values{}, nil)
 	if err != nil {
 		return nil, err
 	}

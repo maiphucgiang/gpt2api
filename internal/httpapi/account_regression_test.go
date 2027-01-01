@@ -48,19 +48,39 @@ func TestSurvivalPersistsQuotaWithoutRefreshToken(t *testing.T) {
 func TestCPAOnlyImportsCodexAndDelegatesRefresh(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/v0/management/auth-files" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"files": []any{map[string]any{"name": "gpt.json", "type": "codex"}, map[string]any{"name": "foreign.json", "provider": "claude"}}})
-			return
+		switch {
+		case r.URL.Path == "/v8/management/credentials" && r.Method == http.MethodGet:
+			if r.Header.Get("Authorization") != "Bearer cpa-mgmt-secret" {
+				t.Errorf("missing or wrong CPA management bearer token")
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": []any{
+				map[string]any{"name": "gpt.json", "type": "codex", "provider": "codex", "email": "gpt@example.test"},
+				map[string]any{"name": "foreign.json", "type": "gemini", "provider": "gemini"},
+			}})
+		case r.URL.Path == "/v8/management/credentials/download" && r.Method == http.MethodGet:
+			if r.Header.Get("Authorization") != "Bearer cpa-mgmt-secret" {
+				t.Errorf("missing or wrong CPA management bearer token")
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			switch r.URL.Query().Get("name") {
+			case "foreign.json":
+				_ = json.NewEncoder(w).Encode(map[string]any{"type": "claude", "access_token": "foreign-token"})
+			case "gpt.json":
+				_ = json.NewEncoder(w).Encode(map[string]any{"type": "codex", "access_token": "gpt-token", "refresh_token": "rt-test", "id_token": "id-test", "account_id": "account-test", "email": "gpt@example.test", "expired": "2030-01-01T00:00:00Z"})
+			default:
+				http.NotFound(w, r)
+			}
+		default:
+			t.Errorf("unexpected CPA upstream request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
 		}
-		if r.URL.Query().Get("name") == "foreign.json" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"type": "claude", "access_token": "foreign-token"})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"type": "codex", "access_token": "gpt-token", "refresh_token": "rt-test", "id_token": "id-test", "account_id": "account-test", "email": "gpt@example.test", "expired": "2030-01-01T00:00:00Z"})
 	}))
 	defer upstream.Close()
 	server := New(adminTestConfig(t.TempDir()))
-	pool := externalCPAPool{ID: "test-cpa", BaseURL: upstream.URL}
+	pool := externalCPAPool{ID: "test-cpa", BaseURL: upstream.URL, SecretKey: "cpa-mgmt-secret"}
 	if err := server.external.saveCPAList([]externalCPAPool{pool}); err != nil {
 		t.Fatal(err)
 	}

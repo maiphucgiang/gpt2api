@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/maiphucgiang/gpt2api/internal/accounts"
 )
 
 func imageAccountPolicyFixture(id, token, plan string, active bool, checked time.Time) map[string]any {
@@ -38,6 +40,160 @@ func newImageAccountPolicyServer(t *testing.T, items ...map[string]any) *Server 
 		t.Fatal(err)
 	}
 	return server
+}
+
+func cooldownPaidImageAccount(t *testing.T, server *Server) {
+	t.Helper()
+	lease, err := server.accountPool.ReserveMatching(context.Background(), []string{"basic", "super", "heavy"}, nil, func(account accounts.Account) bool {
+		return account.Token == "paid-token"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.accountPool.Release(lease)
+	server.accountPool.Feedback(lease.Account, 504, errors.New("upstream timeout"))
+}
+
+func TestReserveWithCooldownGraceRetriesPaidSelectionWhenNoCooldown(t *testing.T) {
+	want := &accounts.Lease{}
+	calls := 0
+	lease, err := reserveWithCooldownGrace(
+		context.Background(),
+		time.Second,
+		func() (time.Duration, bool, error) { return 0, false, nil },
+		func(ctx context.Context) (*accounts.Lease, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			calls++
+			return want, nil
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease != want || calls != 1 {
+		t.Fatalf("direct paid reserve = lease %p, calls=%d", lease, calls)
+	}
+
+	calls = 0
+	reservePaid := func(ctx context.Context) (*accounts.Lease, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		calls++
+		if calls == 1 {
+			return nil, accounts.ErrUnavailable
+		}
+		return want, nil
+	}
+	first, err := reservePaid(context.Background())
+	if first != nil || !errors.Is(err, accounts.ErrUnavailable) {
+		t.Fatalf("initial paid reserve = lease %p, error=%v", first, err)
+	}
+	lease, err = reserveWithCooldownGrace(
+		context.Background(),
+		time.Second,
+		func() (time.Duration, bool, error) { return 0, false, nil },
+		reservePaid,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease != want || calls != 2 {
+		t.Fatalf("fallback paid reserve = lease %p, calls=%d", lease, calls)
+	}
+}
+
+func TestReserveWithCooldownGraceReturnsParentCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cancelTimer := time.AfterFunc(50*time.Millisecond, cancel)
+	defer cancelTimer.Stop()
+
+	calls := 0
+	lease, err := reserveWithCooldownGrace(
+		ctx,
+		time.Second,
+		func() (time.Duration, bool, error) { return 5 * time.Second, true, nil },
+		func(ctx context.Context) (*accounts.Lease, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			calls++
+			return &accounts.Lease{}, nil
+		},
+	)
+	if lease != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("parent cancellation = lease %p, error=%v", lease, err)
+	}
+	if calls != 0 {
+		t.Fatalf("paid reserve was called %d times after parent cancellation", calls)
+	}
+}
+
+func TestReserveWithCooldownGraceReturnsGraceDeadline(t *testing.T) {
+	started := time.Now()
+	lease, err := reserveWithCooldownGrace(
+		context.Background(),
+		80*time.Millisecond,
+		func() (time.Duration, bool, error) { return 5 * time.Second, true, nil },
+		func(ctx context.Context) (*accounts.Lease, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return &accounts.Lease{}, nil
+		},
+	)
+	if lease != nil || !errors.Is(err, errPaidCooldownGraceTimeout) {
+		t.Fatalf("grace deadline = lease %p, error=%v", lease, err)
+	}
+	if elapsed := time.Since(started); elapsed < 50*time.Millisecond || elapsed > time.Second {
+		t.Fatalf("grace deadline elapsed = %v", elapsed)
+	}
+}
+
+func TestReserveWithCooldownGracePropagatesCooldownError(t *testing.T) {
+	errStoreBroken := errors.New("store read failed")
+	calls := 0
+	lease, err := reserveWithCooldownGrace(
+		context.Background(),
+		time.Second,
+		func() (time.Duration, bool, error) { return 0, false, errStoreBroken },
+		func(context.Context) (*accounts.Lease, error) {
+			calls++
+			return &accounts.Lease{}, nil
+		},
+	)
+	if lease != nil || !errors.Is(err, errStoreBroken) {
+		t.Fatalf("cooldown error = lease %p, error=%v", lease, err)
+	}
+	if calls != 0 {
+		t.Fatalf("paid reserve was called %d times after cooldown error", calls)
+	}
+}
+
+func TestReserveWithCooldownGraceReturnsUnexpectedReserveError(t *testing.T) {
+	errInternal := errors.New("paid reserve failed")
+	calls := 0
+	lease, err := reserveWithCooldownGrace(
+		context.Background(),
+		time.Second,
+		func() (time.Duration, bool, error) { return 5 * time.Millisecond, true, nil },
+		func(ctx context.Context) (*accounts.Lease, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			calls++
+			return nil, errInternal
+		},
+	)
+	if lease != nil || !errors.Is(err, errInternal) {
+		t.Fatalf("reserve error = lease %p, error=%v", lease, err)
+	}
+	if calls != 1 {
+		t.Fatalf("paid reserve was called %d times", calls)
+	}
 }
 
 func TestHighResolutionImageAccountPrefersPaid(t *testing.T) {
@@ -137,5 +293,154 @@ func TestHighResolutionImageAccountWaitsForBusyPaidAccount(t *testing.T) {
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected wait deadline, got %v", err)
+	}
+}
+
+func TestHighResolutionImageAccountWaitsForShortPaidCooldown(t *testing.T) {
+	originalGrace := highResolutionPaidCooldownGrace
+	highResolutionPaidCooldownGrace = 7 * time.Second
+	t.Cleanup(func() { highResolutionPaidCooldownGrace = originalGrace })
+
+	now := time.Now()
+	server := newImageAccountPolicyServer(t,
+		imageAccountPolicyFixture("free", "free-token", "free", false, now),
+		imageAccountPolicyFixture("paid", "paid-token", "plus", true, now),
+	)
+	cooldownPaidImageAccount(t, server)
+
+	started := time.Now()
+	lease, err := server.reserveOpenAIImageAccount(context.Background(), nil, "2048x1536")
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.accountPool.Release(lease)
+	if lease.Account.Token != "paid-token" {
+		t.Fatalf("selected %q after cooldown", lease.Account.Token)
+	}
+	if elapsed < 4*time.Second || elapsed >= 7*time.Second {
+		t.Fatalf("short cooldown was not awaited within grace: %v", elapsed)
+	}
+}
+
+func TestHighResolutionImageAccountFallsBackAfterPaidCooldownGrace(t *testing.T) {
+	originalGrace := highResolutionPaidCooldownGrace
+	highResolutionPaidCooldownGrace = 300 * time.Millisecond
+	t.Cleanup(func() { highResolutionPaidCooldownGrace = originalGrace })
+
+	now := time.Now()
+	server := newImageAccountPolicyServer(t,
+		imageAccountPolicyFixture("free", "free-token", "free", false, now),
+		imageAccountPolicyFixture("paid", "paid-token", "plus", true, now),
+	)
+	cooldownPaidImageAccount(t, server)
+
+	started := time.Now()
+	lease, err := server.reserveOpenAIImageAccount(context.Background(), nil, "2048x1536")
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.accountPool.Release(lease)
+	if lease.Account.Token != "free-token" {
+		t.Fatalf("selected %q after grace expired", lease.Account.Token)
+	}
+	if elapsed < 250*time.Millisecond || elapsed >= 3*time.Second {
+		t.Fatalf("cooldown grace duration = %v", elapsed)
+	}
+}
+
+func TestHighResolutionImageAccountDoesNotFallBackAfterParentCancellation(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		cancel func() (context.Context, context.CancelFunc)
+		want   error
+	}{
+		{
+			name: "deadline",
+			cancel: func() (context.Context, context.CancelFunc) {
+				return context.WithTimeout(context.Background(), 100*time.Millisecond)
+			},
+			want: context.DeadlineExceeded,
+		},
+		{
+			name: "manual cancel",
+			cancel: func() (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				go func() {
+					time.Sleep(100 * time.Millisecond)
+					cancel()
+				}()
+				return ctx, cancel
+			},
+			want: context.Canceled,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			now := time.Now()
+			server := newImageAccountPolicyServer(t,
+				imageAccountPolicyFixture("free", "free-token", "free", false, now),
+				imageAccountPolicyFixture("paid", "paid-token", "plus", true, now),
+			)
+			cooldownPaidImageAccount(t, server)
+
+			ctx, cancel := test.cancel()
+			defer cancel()
+			lease, err := server.reserveOpenAIImageAccount(ctx, nil, "2048x1536")
+			if lease != nil {
+				server.accountPool.Release(lease)
+				t.Fatalf("parent cancellation returned %q instead of an error", lease.Account.Token)
+			}
+			if !errors.Is(err, test.want) {
+				t.Fatalf("expected %v, got %v", test.want, err)
+			}
+		})
+	}
+}
+
+func TestStandardResolutionImageAccountDoesNotWaitForPaidCooldown(t *testing.T) {
+	now := time.Now()
+	server := newImageAccountPolicyServer(t,
+		imageAccountPolicyFixture("free", "free-token", "free", false, now),
+		imageAccountPolicyFixture("paid", "paid-token", "plus", true, now),
+	)
+	cooldownPaidImageAccount(t, server)
+
+	started := time.Now()
+	lease, err := server.reserveOpenAIImageAccount(context.Background(), nil, "1024x1024")
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.accountPool.Release(lease)
+	if lease.Account.Token != "free-token" {
+		t.Fatalf("selected %q for standard resolution", lease.Account.Token)
+	}
+	if elapsed >= time.Second {
+		t.Fatalf("standard resolution waited for cooldown: %v", elapsed)
+	}
+}
+
+func TestHighResolutionImageAccountDoesNotWaitForRateLimitedPaidAccount(t *testing.T) {
+	now := time.Now()
+	paid := imageAccountPolicyFixture("paid", "paid-token", "plus", true, now)
+	paid["status"] = "限流"
+	server := newImageAccountPolicyServer(t,
+		imageAccountPolicyFixture("free", "free-token", "free", false, now),
+		paid,
+	)
+
+	started := time.Now()
+	lease, err := server.reserveOpenAIImageAccount(context.Background(), nil, "2048x1536")
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.accountPool.Release(lease)
+	if lease.Account.Token != "free-token" {
+		t.Fatalf("selected %q with a rate-limited paid account", lease.Account.Token)
+	}
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("rate-limited account triggered cooldown grace: %v", elapsed)
 	}
 }

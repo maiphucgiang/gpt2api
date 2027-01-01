@@ -200,7 +200,7 @@ func (s *Server) completeOpenAIImageChat(w http.ResponseWriter, r *http.Request,
 	s.stageRequestMonitor(r, "image_getting_account", 35, nil)
 	for attempt := 0; attempt <= s.cfg.ChatMaxRetries; attempt++ {
 		accountStarted := time.Now()
-		lease, err := s.reserveOpenAIImageAccount(r.Context(), excluded, size)
+		lease, err := s.reserveOpenAIImageAccount(imageContext, excluded, size)
 		if err != nil {
 			lastErr = err
 			break

@@ -2,6 +2,8 @@
 
 ## 未发布
 
+## v1.3.3
+
 ### 配置
 
 - WebUI 保存的 `base_url` 现在兼容 Go 配置键 `public_base_url`；`image_poll_timeout_secs` 兼容 `request_timeout_seconds`，映射到统一 `RequestTimeout` 并保留 10–300 秒限制。该值同时作为 HTTP 客户端超时、图片轮询上限和图片总预算的基准；非空的对应环境变量仍优先于配置文件。

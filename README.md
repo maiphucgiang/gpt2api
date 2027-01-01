@@ -152,7 +152,7 @@ CPA 导入会报告新增、重复、类型不支持及失败数量；类型不�
 
 控制台使用 `POST /api/image-tasks/generations` 或 `/edits` 提交任务；按用户和 `client_task_id` 幂等，同 ID 不同输入返回 409，容量不足返回 429。任务元数据保存在私有的 `data/image_tasks.json`，参考图片只暂存到任务结束；启动和新建任务时清理过期终态记录，最多保留 2000 条。
 
-重启后不自动重新生成。已取得上游会话的失败任务可通过 `POST /api/image-tasks/{id}/resume-poll` 续取，`extra_timeout_secs` 默认 30、范围 1–120；仅查询原账号的原会话，保留已完成输出。凭证轮换和额度耗尽不影响续取资格，禁用或移除原账号后不会切换账号代取。
+重启后不自动重新生成。已取得上游会话且非纯文本完结终态的失败任务可通过 `POST /api/image-tasks/{id}/resume-poll` 续取，`extra_timeout_secs` 默认 30、范围 1–120；仅查询原账号的原会话，保留已完成输出。凭证轮换和额度耗尽不影响续取资格，禁用或移除原账号后不会切换账号代取。
 
 存储异常会拒绝新任务，`/health` 返回 503。升级前检查 `image_tasks.pending`、HTTP 在途请求及 Redis 网关队列。网关遇到执行结果不明或 `X-Image-Submission-Uncertain: true` 时不自动重发，避免重复生成。内部调度密钥未配置时，内部接口返回 503。
 

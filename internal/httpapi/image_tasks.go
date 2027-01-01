@@ -40,6 +40,7 @@ type imageTaskOutput struct {
 	Data        map[string]string        `json:"data,omitempty"`
 	Error       string                   `json:"error,omitempty"`
 	ErrorCode   string                   `json:"error_code,omitempty"`
+	StatusCode  int                      `json:"status_code,omitempty"`
 	Resumable   bool                     `json:"resumable,omitempty"`
 	CallID      string                   `json:"-"`
 }
@@ -338,6 +339,9 @@ func imageTaskPublic(task *imageTaskState) map[string]any {
 		}
 		if output.Error != "" && value["error"] == nil {
 			value["error"], value["error_code"] = output.Error, output.ErrorCode
+			if output.StatusCode != 0 {
+				value["status_code"] = output.StatusCode
+			}
 		}
 		if task.Status == "error" && output.Status == "error" && output.Resumable && output.AccountID != "" && output.Checkpoint.ConversationID != "" {
 			value["can_resume_poll"] = true

@@ -33,6 +33,7 @@ import (
 )
 
 const maxImageEditReferenceBytes = 50 << 20
+const textOnlyCompletionCode = "text_only_completion"
 
 var imageEditReferenceFields = []string{"image", "image[]", "images", "images[]", "image_url", "image_url[]"}
 var imageEditMaskFields = []string{"mask", "mask[]"}
@@ -54,6 +55,21 @@ type imageEditParseError struct {
 }
 
 func (e imageEditParseError) Error() string { return e.Message }
+
+func isTextOnlyCompletionError(err error) bool {
+	var upstreamErr *protocol.UpstreamError
+	if errors.As(err, &upstreamErr) {
+		return upstreamErr != nil && upstreamErr.Status == http.StatusUnprocessableEntity &&
+			(strings.Contains(upstreamErr.Message, textOnlyCompletionCode) || strings.Contains(upstreamErr.Body, textOnlyCompletionCode))
+	}
+	return err != nil && strings.Contains(err.Error(), textOnlyCompletionCode)
+}
+
+func (s *Server) feedbackImageAccount(account accounts.Account, err error) {
+	if !isTextOnlyCompletionError(err) {
+		s.accountPool.Feedback(account, upstreamStatusOrOK(err), err)
+	}
+}
 
 func (s *Server) imageGenerations(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAPI(w, r) {
@@ -133,17 +149,21 @@ func (s *Server) generateOpenAIImageData(r *http.Request, ctx context.Context, p
 	defer cancel()
 	ctx = s.monitorOpenAIImageContext(r, ctx)
 	var (
-		wg    sync.WaitGroup
-		errCh = make(chan error, 1)
+		wg           sync.WaitGroup
+		errCh        = make(chan error, 1)
+		textOnlyOnce sync.Once
+		textOnlyErr  error
 	)
 	sendErr := func(err error) {
-		if err == nil {
+		if count > 1 && isTextOnlyCompletionError(err) {
+			textOnlyOnce.Do(func() { textOnlyErr = err })
 			return
 		}
 		select {
 		case errCh <- err:
 		default:
 		}
+		cancel()
 	}
 	for index := 0; index < count; index++ {
 		index := index
@@ -153,7 +173,6 @@ func (s *Server) generateOpenAIImageData(r *http.Request, ctx context.Context, p
 			releaseSlot, slotErr := s.acquireImageSlot(ctx, r)
 			if slotErr != nil {
 				sendErr(slotErr)
-				cancel()
 				return
 			}
 			defer releaseSlot()
@@ -164,7 +183,6 @@ func (s *Server) generateOpenAIImageData(r *http.Request, ctx context.Context, p
 				lease, reserveErr := s.reserveOpenAIImageAccount(ctx, excluded, size)
 				if reserveErr != nil {
 					sendErr(reserveErr)
-					cancel()
 					return
 				}
 				s.enrichMonitorAccount(r, lease.Account)
@@ -181,13 +199,12 @@ func (s *Server) generateOpenAIImageData(r *http.Request, ctx context.Context, p
 				}
 				if generateErr != nil {
 					s.accountPool.Release(lease)
-					s.accountPool.Feedback(lease.Account, upstreamStatus(generateErr), generateErr)
+					s.feedbackImageAccount(lease.Account, generateErr)
 					excluded[lease.Account.Token] = true
 					if !provider.ImageSubmissionUncertain(generateErr) && s.shouldRetry(upstreamStatus(generateErr), attempt) {
 						continue
 					}
 					sendErr(generateErr)
-					cancel()
 					return
 				}
 
@@ -208,9 +225,8 @@ func (s *Server) generateOpenAIImageData(r *http.Request, ctx context.Context, p
 				}
 				if resolveErr != nil {
 					s.accountPool.Release(lease)
-					s.accountPool.Feedback(lease.Account, upstreamStatus(resolveErr), resolveErr)
+					s.feedbackImageAccount(lease.Account, resolveErr)
 					sendErr(resolveErr)
-					cancel()
 					return
 				}
 				s.accountPool.Release(lease)
@@ -222,19 +238,22 @@ func (s *Server) generateOpenAIImageData(r *http.Request, ctx context.Context, p
 		}()
 	}
 	wg.Wait()
-	select {
-	case err := <-errCh:
-		if submitted.Load() && !provider.ImageSubmissionUncertain(err) {
-			err = &provider.ImageExecutionError{Stage: "result", Err: err}
-		}
-		return nil, err
-	default:
-	}
+	close(errCh)
 	data := make([]map[string]string, 0)
 	for _, items := range results {
 		data = append(data, items...)
 	}
+	// Only batches with a text-only slot can return partial results.
+	if err := <-errCh; err != nil && (len(data) == 0 || textOnlyErr == nil) {
+		if submitted.Load() && !provider.ImageSubmissionUncertain(err) {
+			err = &provider.ImageExecutionError{Stage: "result", Err: err}
+		}
+		return nil, err
+	}
 	if len(data) == 0 {
+		if textOnlyErr != nil {
+			return nil, textOnlyErr
+		}
 		return nil, fmt.Errorf("OpenAI image generation returned no downloadable files")
 	}
 	if len(data) > count {

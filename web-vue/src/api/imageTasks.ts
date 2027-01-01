@@ -32,6 +32,7 @@ export interface ImageTask {
   usage?: Record<string, unknown>
   error?: string
   error_code?: string
+  status_code?: number
   raw_error?: string
   upstream_error?: string
   reason?: string
@@ -259,6 +260,7 @@ function normalizeTask(raw: Partial<ImageTask>): ImageTask {
     usage: raw.usage && typeof raw.usage === 'object' ? raw.usage : undefined,
     error: cleanString(raw.error),
     error_code: cleanString(raw.error_code),
+    status_code: typeof raw.status_code === 'number' && Number.isFinite(raw.status_code) ? raw.status_code : undefined,
     raw_error: cleanString(raw.raw_error),
     upstream_error: cleanString(raw.upstream_error),
     reason: cleanString(raw.reason),

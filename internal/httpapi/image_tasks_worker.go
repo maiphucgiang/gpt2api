@@ -83,19 +83,23 @@ func (s *Server) executeImageTaskWork(work imageTaskWork) {
 	defer s.imageTaskMu.Unlock()
 	task = s.imageTasks[work.Key]
 	output = &task.Outputs[work.Index]
-	output.Error, output.ErrorCode, output.Resumable = "", "", false
+	output.Error, output.ErrorCode, output.StatusCode, output.Resumable = "", "", 0, false
 	if err == nil && data != nil {
 		output.Status, output.Data = "success", data
 		s.monitor.finish(output.CallID, "success", task.Model, task.Mode, "")
 	} else {
 		output.Status = "error"
 		output.Error, output.ErrorCode = "图片任务失败，请检查账号与上游状态", "image_task_failed"
-		output.Resumable = output.AccountID != "" && output.Checkpoint.ConversationID != "" && upstreamStatus(err) != http.StatusBadRequest
+		textOnly := isTextOnlyCompletionError(err)
+		output.Resumable = output.AccountID != "" && output.Checkpoint.ConversationID != "" && upstreamStatus(err) != http.StatusBadRequest && !textOnly
 		switch {
 		case errors.Is(err, errImageTaskStorage):
 			output.Error, output.ErrorCode = "任务状态存储失败，已停止继续提交", "storage_unavailable"
 		case errors.Is(err, context.Canceled):
 			output.Error, output.ErrorCode = "任务已中断，不会自动重新生成", "task_interrupted"
+		case textOnly:
+			output.Error, output.ErrorCode = firstNonEmpty(err.Error(), textOnlyCompletionCode), textOnlyCompletionCode
+			output.StatusCode = http.StatusUnprocessableEntity
 		case output.Resumable:
 			output.Error, output.ErrorCode = "已提交图片，但结果尚未获取成功，可继续查询原任务", "image_poll_timeout"
 		case provider.ImageSubmissionUncertain(err):
@@ -145,7 +149,7 @@ func (s *Server) resumeImageTaskOutput(r *http.Request, ctx context.Context, tas
 		return nil, err
 	}
 	defer s.accountPool.Release(lease)
-	defer func() { s.accountPool.Feedback(lease.Account, upstreamStatusOrOK(err), err) }()
+	defer func() { s.feedbackImageAccount(lease.Account, err) }()
 	s.enrichMonitorAccount(r, lease.Account)
 	ctx = s.monitorOpenAIImageContext(r, ctx)
 	var images []provider.ImageResult

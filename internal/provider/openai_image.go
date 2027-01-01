@@ -557,6 +557,8 @@ func (o *OpenAIImage) pollConversation(ctx context.Context, account accounts.Acc
 	deadline := time.Now().Add(timeout)
 	var lastErr error
 	rateLimits := 0
+	textOnlyStreak := 0
+	lastTextOnlyFingerprint := ""
 	for time.Now().Before(deadline) {
 		value, err := o.pollConversationOnce(ctx, account, conversationID)
 		if err == nil {
@@ -570,10 +572,25 @@ func (o *OpenAIImage) pollConversation(ctx context.Context, account accounts.Acc
 			if terminal := openAIImageTerminalError(value); terminal != nil {
 				return nil, terminal
 			}
+			reason, fingerprint := openAIImageTextOnlyCompletion(value)
+			if reason == "" {
+				textOnlyStreak = 0
+				lastTextOnlyFingerprint = ""
+			} else if fingerprint == lastTextOnlyFingerprint {
+				textOnlyStreak++
+			} else {
+				textOnlyStreak = 1
+				lastTextOnlyFingerprint = fingerprint
+			}
+			if textOnlyStreak >= openAIImageTextOnlyStreakLimit {
+				return nil, openAIImageTerminalErrorForReason(reason)
+			}
 			lastErr = errors.New("upstream response contained no image reference")
 		} else if !isRetryableOpenAIError(err) {
 			return nil, err
 		} else {
+			textOnlyStreak = 0
+			lastTextOnlyFingerprint = ""
 			lastErr = err
 			if openAIImageRateLimited(err) {
 				rateLimits++
@@ -693,7 +710,10 @@ func openAIImagePollErrorSummary(err error) string {
 }
 
 func openAIImageTerminalError(value any) error {
-	reason := openAIImageTerminalReason(value)
+	return openAIImageTerminalErrorForReason(openAIImageTerminalReason(value))
+}
+
+func openAIImageTerminalErrorForReason(reason string) error {
 	if reason == "" {
 		return nil
 	}

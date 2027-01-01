@@ -1,0 +1,292 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/maiphucgiang/gpt2api/internal/accounts"
+	"github.com/maiphucgiang/gpt2api/internal/protocol"
+)
+
+func TestOpenAIImageTextOnlyCompletionTerminatesAfterFourStablePolls(t *testing.T) {
+	tests := []struct {
+		name                 string
+		status               string
+		includeFinishDetails bool
+	}{
+		{name: "message status", status: "finished_successfully", includeFinishDetails: false},
+		{name: "finish details", status: "", includeFinishDetails: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var polls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/backend-api/conversation/conversation-text-only" {
+					t.Fatalf("unexpected path %s", r.URL.Path)
+				}
+				polls.Add(1)
+				_ = json.NewEncoder(w).Encode(openAIImageTextOnlyConversation(test.status, true, test.includeFinishDetails))
+			}))
+			defer server.Close()
+
+			client := NewOpenAIImage(server.URL, server.Client(), nil, 10*time.Second)
+			client.pollInterval = time.Millisecond
+			started := time.Now()
+			_, err := client.pollConversation(context.Background(), accounts.Account{}, "conversation-text-only")
+			if err == nil || time.Since(started) >= 2*time.Second {
+				t.Fatalf("text-only completion did not terminate quickly: elapsed=%s err=%v", time.Since(started), err)
+			}
+			var upstream *protocol.UpstreamError
+			if !errors.As(err, &upstream) || upstream.Status != http.StatusUnprocessableEntity || !strings.Contains(err.Error(), "text_only_completion") {
+				t.Fatalf("unexpected text-only error: %v", err)
+			}
+			if polls.Load() != 4 {
+				t.Fatalf("text-only completion used %d polls, want 4", polls.Load())
+			}
+		})
+	}
+}
+
+func TestOpenAIImageTextOnlyCompletionRequiresConservativeSignals(t *testing.T) {
+	tests := []struct {
+		name             string
+		status           string
+		endTurn          bool
+		toolMessage      bool
+		contentType      string
+		assistantAsync   bool
+		includeAssistant bool
+	}{
+		{name: "in progress", status: "in_progress", endTurn: true, contentType: "text", includeAssistant: true},
+		{name: "continues turn", status: "finished_successfully", endTurn: false, contentType: "text", includeAssistant: true},
+		{name: "non text assistant", status: "finished_successfully", endTurn: true, contentType: "multimodal_text", includeAssistant: true},
+		{name: "image tool placeholder", status: "finished_successfully", endTurn: true, toolMessage: true, contentType: "text", includeAssistant: true},
+		{name: "assistant async task", status: "finished_successfully", endTurn: true, contentType: "text", assistantAsync: true, includeAssistant: true},
+		{name: "no assistant after user", status: "finished_successfully", endTurn: true, contentType: "text"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assistant := openAIImageTextAssistant(test.status, test.endTurn, false, test.contentType)
+			if test.assistantAsync {
+				assistant["metadata"] = map[string]any{"async_task_type": "image_gen"}
+			}
+			value := openAIImageTextOnlyConversationWithTool(assistant, test.toolMessage)
+			if !test.includeAssistant {
+				delete(value["mapping"].(map[string]any), "assistant")
+			}
+			if reason := openAIImageTextOnlyCompletionReason(value); reason != "" {
+				t.Fatalf("unsafe conversation was classified as %q", reason)
+			}
+		})
+	}
+}
+
+func TestOpenAIImageTextOnlyCompletionRejectsTrailingMessage(t *testing.T) {
+	value := openAIImageTextOnlyConversation("finished_successfully", true, false)
+	mapping := value["mapping"].(map[string]any)
+	mapping["trailing-tool"] = openAIImageTestNode("assistant", map[string]any{
+		"author":  map[string]any{"role": "tool"},
+		"content": map[string]any{"content_type": "text", "parts": []any{"tool text placeholder"}},
+	})
+	value["current_node"] = "trailing-tool"
+	if reason := openAIImageTextOnlyCompletionReason(value); reason != "" {
+		t.Fatalf("trailing tool message must prevent text-only completion, got %q", reason)
+	}
+}
+
+func TestOpenAIImageTextOnlyCompletionDoesNotKillDelayedImage(t *testing.T) {
+	const fileID = "file_000000001234567890abcdef12345678"
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/backend-api/conversation/conversation-delayed-image" {
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+		poll := polls.Add(1)
+		if poll <= 10 {
+			_ = json.NewEncoder(w).Encode(openAIImageTextOnlyConversationWithTool(
+				openAIImageTextAssistant("finished_successfully", true, false, "text"), true,
+			))
+			return
+		}
+		writeGeneratedImageConversation(w, fileID)
+	}))
+	defer server.Close()
+
+	client := NewOpenAIImage(server.URL, server.Client(), nil, 10*time.Second)
+	client.pollInterval = time.Millisecond
+	refs, err := client.pollConversation(context.Background(), accounts.Account{}, "conversation-delayed-image")
+	if err != nil || len(refs) != 1 || refs[0] != fileID {
+		t.Fatalf("delayed image was not returned: refs=%v err=%v", refs, err)
+	}
+	if polls.Load() != 11 {
+		t.Fatalf("delayed image used %d polls, want 11", polls.Load())
+	}
+}
+
+func TestOpenAIImageTextOnlyCompletionKeepsImagesBeforeTextTerminal(t *testing.T) {
+	const fileID = "file_000000001234567890abcdef12345678"
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		polls.Add(1)
+		_ = json.NewEncoder(w).Encode(openAIImageTextAndGeneratedConversation(fileID))
+	}))
+	defer server.Close()
+
+	client := NewOpenAIImage(server.URL, server.Client(), nil, 10*time.Second)
+	client.pollInterval = time.Millisecond
+	refs, err := client.pollConversation(context.Background(), accounts.Account{}, "conversation-image-priority")
+	if err != nil || len(refs) != 1 || refs[0] != fileID {
+		t.Fatalf("image result lost to text terminal detection: refs=%v err=%v", refs, err)
+	}
+	if polls.Load() != 1 {
+		t.Fatalf("image result required %d polls, want 1", polls.Load())
+	}
+}
+
+func TestOpenAIImageTextOnlyCompletionUsesCurrentBranch(t *testing.T) {
+	value := map[string]any{
+		"current_node": "active-assistant",
+		"mapping": map[string]any{
+			"user": openAIImageTestNode("", map[string]any{
+				"author":  map[string]any{"role": "user"},
+				"content": map[string]any{"content_type": "text", "parts": []any{"画图"}},
+			}),
+			"old-tool": openAIImageTestNode("user", map[string]any{
+				"author":   map[string]any{"role": "tool"},
+				"metadata": map[string]any{"async_task_type": "image_gen"},
+				"content":  map[string]any{"content_type": "multimodal_text", "parts": []any{"等待图片"}},
+			}),
+			"old-assistant":    openAIImageTestNode("old-tool", openAIImageTextAssistant("in_progress", false, false, "multimodal_text")),
+			"active-assistant": openAIImageTestNode("user", openAIImageTextAssistant("finished_successfully", true, false, "text")),
+		},
+	}
+	if reason := openAIImageTextOnlyCompletionReason(value); reason != openAIImageTextOnlyCompletionReasonValue {
+		t.Fatalf("unrelated branch changed active result: %q", reason)
+	}
+}
+
+func TestOpenAIImageTextOnlyCompletionIgnoresUserInputAsset(t *testing.T) {
+	value := openAIImageTextOnlyConversation("finished_successfully", true, false)
+	mapping := value["mapping"].(map[string]any)
+	userNode := mapping["user"].(map[string]any)
+	userMessage := userNode["message"].(map[string]any)
+	userMessage["content"] = map[string]any{
+		"content_type": "multimodal_text",
+		"parts": []any{map[string]any{
+			"content_type":  "image_asset_pointer",
+			"asset_pointer": "file-service://user-upload",
+		}},
+	}
+	if reason := openAIImageTextOnlyCompletionReason(value); reason != openAIImageTextOnlyCompletionReasonValue {
+		t.Fatalf("user input asset changed text-only result: %q", reason)
+	}
+}
+
+func TestOpenAIImageTextOnlyCompletionRejectsAmbiguousBranches(t *testing.T) {
+	value := map[string]any{
+		"mapping": map[string]any{
+			"user": openAIImageTestNode("", map[string]any{
+				"author": map[string]any{"role": "user"},
+			}),
+			"assistant-a": openAIImageTestNode("user", map[string]any{
+				"author": map[string]any{"role": "assistant"}, "status": "finished_successfully", "end_turn": true,
+				"create_time": 2, "content": map[string]any{"content_type": "text", "parts": []any{"a"}},
+			}),
+			"assistant-b": openAIImageTestNode("user", map[string]any{
+				"author": map[string]any{"role": "assistant"}, "status": "finished_successfully", "end_turn": true,
+				"create_time": 2, "content": map[string]any{"content_type": "text", "parts": []any{"b"}},
+			}),
+		},
+	}
+	if reason := openAIImageTextOnlyCompletionReason(value); reason != "" {
+		t.Fatalf("ambiguous branch was classified as %q", reason)
+	}
+}
+
+func TestOpenAIImageTextOnlyCompletionPreservesSubmissionUncertainty(t *testing.T) {
+	terminal := &protocol.UpstreamError{
+		Status:  http.StatusUnprocessableEntity,
+		Message: "OpenAI image generation stopped by upstream: text_only_completion",
+	}
+	err := &ImageExecutionError{Stage: "poll", Err: terminal}
+	if !ImageSubmissionUncertain(err) {
+		t.Fatal("poll failure must not trigger automatic regeneration")
+	}
+	var upstream *protocol.UpstreamError
+	if !errors.As(err, &upstream) || upstream.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("poll failure lost its 422 status: %v", err)
+	}
+}
+
+func openAIImageTextOnlyConversation(status string, endTurn, includeFinishDetails bool) map[string]any {
+	return openAIImageTextOnlyConversationWithTool(openAIImageTextAssistant(status, endTurn, includeFinishDetails, "text"), false)
+}
+
+func openAIImageTextOnlyConversationWithTool(assistant map[string]any, includeTool bool) map[string]any {
+	assistantParent := "user"
+	mapping := map[string]any{
+		"user": openAIImageTestNode("", map[string]any{
+			"author":  map[string]any{"role": "user"},
+			"content": map[string]any{"content_type": "text", "parts": []any{"请生成一张图"}},
+		}),
+	}
+	if includeTool {
+		mapping["tool"] = openAIImageTestNode("user", map[string]any{
+			"author":   map[string]any{"role": "tool"},
+			"metadata": map[string]any{"async_task_type": "image_gen"},
+			"content":  map[string]any{"content_type": "multimodal_text", "parts": []any{"正在生成"}},
+		})
+		assistantParent = "tool"
+	}
+	mapping["assistant"] = openAIImageTestNode(assistantParent, assistant)
+	return map[string]any{"current_node": "assistant", "mapping": mapping}
+}
+
+func openAIImageTextAssistant(status string, endTurn, includeFinishDetails bool, contentType string) map[string]any {
+	message := map[string]any{
+		"author":      map[string]any{"role": "assistant"},
+		"content":     map[string]any{"content_type": contentType, "parts": []any{"这是帮助说明文本"}},
+		"end_turn":    endTurn,
+		"status":      status,
+		"create_time": 2,
+	}
+	if includeFinishDetails {
+		message["metadata"] = map[string]any{"finish_details": map[string]any{"type": "finished_successfully"}}
+	}
+	return message
+}
+
+func openAIImageTestNode(parent string, message map[string]any) map[string]any {
+	node := map[string]any{"message": message}
+	if parent != "" {
+		node["parent"] = parent
+	}
+	return node
+}
+
+func openAIImageTextAndGeneratedConversation(fileID string) map[string]any {
+	return map[string]any{
+		"current_node": "assistant",
+		"mapping": map[string]any{
+			"user": openAIImageTestNode("", map[string]any{
+				"author":  map[string]any{"role": "user"},
+				"content": map[string]any{"content_type": "text", "parts": []any{"请生成一张图"}},
+			}),
+			"tool": openAIImageTestNode("user", map[string]any{
+				"author":   map[string]any{"role": "tool"},
+				"metadata": map[string]any{"async_task_type": "image_gen"},
+				"content": map[string]any{"parts": []any{
+					map[string]any{"content_type": "image_asset_pointer", "asset_pointer": "file-service://" + fileID},
+				}},
+			}),
+			"assistant": openAIImageTestNode("tool", openAIImageTextAssistant("finished_successfully", true, false, "text")),
+		},
+	}
+}

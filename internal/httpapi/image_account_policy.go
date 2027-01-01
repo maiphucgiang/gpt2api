@@ -33,12 +33,18 @@ func reserveWithCooldownGrace(
 	graceMax time.Duration,
 	cooldownRemaining func() (time.Duration, bool, error),
 	reservePaid func(context.Context) (*accounts.Lease, error),
+	releasePaid func(*accounts.Lease),
 ) (*accounts.Lease, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	graceCtx, cancel := context.WithTimeout(ctx, graceMax)
 	defer cancel()
+	releaseLease := func(lease *accounts.Lease) {
+		if lease != nil && releasePaid != nil {
+			releasePaid(lease)
+		}
+	}
 
 	attemptPaid := func() (lease *accounts.Lease, reserveErr error, tickDeadline bool) {
 		tickBudget := highResolutionPaidCooldownPollInterval
@@ -73,14 +79,17 @@ func reserveWithCooldownGrace(
 		if !ok {
 			lease, reserveErr, tickDeadline := attemptPaid()
 			if err := ctx.Err(); err != nil {
+				releaseLease(lease)
 				return nil, err
 			}
 			if graceCtx.Err() != nil {
+				releaseLease(lease)
 				return nil, errPaidCooldownGraceTimeout
 			}
 			if reserveErr == nil {
 				return lease, nil
 			}
+			releaseLease(lease)
 			if errors.Is(reserveErr, accounts.ErrUnavailable) {
 				if retriedUnavailableWithoutCooldown {
 					return nil, accounts.ErrUnavailable
@@ -115,14 +124,17 @@ func reserveWithCooldownGrace(
 
 		lease, reserveErr, tickDeadline := attemptPaid()
 		if err := ctx.Err(); err != nil {
+			releaseLease(lease)
 			return nil, err
 		}
 		if graceCtx.Err() != nil {
+			releaseLease(lease)
 			return nil, errPaidCooldownGraceTimeout
 		}
 		if reserveErr == nil {
 			return lease, nil
 		}
+		releaseLease(lease)
 		if errors.Is(reserveErr, accounts.ErrUnavailable) || tickDeadline {
 			continue
 		}
@@ -158,6 +170,7 @@ func (s *Server) reserveOpenAIImageAccount(ctx context.Context, excluded map[str
 		func(reserveCtx context.Context) (*accounts.Lease, error) {
 			return s.accountPool.ReserveMatchingLimit(reserveCtx, pools, excluded, paid, s.cfg.ImageAccountLimit)
 		},
+		s.accountPool.Release,
 	)
 	if graceErr == nil && lease != nil {
 		return lease, nil

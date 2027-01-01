@@ -39,7 +39,7 @@ func newExternalCredentialFixture(t *testing.T, owner string, expiry time.Time) 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/v0/management/auth-files/download", "/api/v1/admin/accounts/data":
+		case "/v8/management/credentials/download", "/api/v1/admin/accounts/data":
 			f.reads.Add(1)
 			if f.gate != nil {
 				<-f.gate

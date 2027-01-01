@@ -2,6 +2,8 @@
 
 ## 导入与凭证归属
 
+远程 CPA 使用 v8 管理接口（GET /v8/management/credentials 与 /v8/management/credentials/download）读取列表与凭证内容，要求 CPA >= v8.0.0（v8.2.0 起内置 v0 管理接口已下线），不做 v0 回退。
+
 CPA 仅接受明确标记为 `codex` 的 OAuth 文件，远程列表和下载内容都验证类型；Sub2API 仅接受 OpenAI OAuth 账号。本地 CPA JSON 使用相同的后端校验。
 
 远程导入保存 `credential_owner`、`credential_source_id`、`credential_remote_id`，分别表示管理方、连接 ID 和远端文件名／账号 ID。保留 AT、ID token、工作区和有效期，不保留 RT；同一来源记录更新原账号，保留本地 ID、统计、分组、禁用设置及任务关联。

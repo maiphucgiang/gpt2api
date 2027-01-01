@@ -62,6 +62,7 @@ func TestOpenAIImageTextOnlyCompletionRequiresConservativeSignals(t *testing.T) 
 		toolMessage      bool
 		contentType      string
 		assistantAsync   bool
+		assistantChannel string
 		includeAssistant bool
 	}{
 		{name: "in progress", status: "in_progress", endTurn: true, contentType: "text", includeAssistant: true},
@@ -69,6 +70,7 @@ func TestOpenAIImageTextOnlyCompletionRequiresConservativeSignals(t *testing.T) 
 		{name: "non text assistant", status: "finished_successfully", endTurn: true, contentType: "multimodal_text", includeAssistant: true},
 		{name: "image tool placeholder", status: "finished_successfully", endTurn: true, toolMessage: true, contentType: "text", includeAssistant: true},
 		{name: "assistant async task", status: "finished_successfully", endTurn: true, contentType: "text", assistantAsync: true, includeAssistant: true},
+		{name: "assistant commentary channel", status: "finished_successfully", endTurn: true, contentType: "text", assistantChannel: "commentary", includeAssistant: true},
 		{name: "no assistant after user", status: "finished_successfully", endTurn: true, contentType: "text"},
 	}
 	for _, test := range tests {
@@ -76,6 +78,9 @@ func TestOpenAIImageTextOnlyCompletionRequiresConservativeSignals(t *testing.T) 
 			assistant := openAIImageTextAssistant(test.status, test.endTurn, false, test.contentType)
 			if test.assistantAsync {
 				assistant["metadata"] = map[string]any{"async_task_type": "image_gen"}
+			}
+			if test.assistantChannel != "" {
+				assistant["channel"] = test.assistantChannel
 			}
 			value := openAIImageTextOnlyConversationWithTool(assistant, test.toolMessage)
 			if !test.includeAssistant {
@@ -88,16 +93,78 @@ func TestOpenAIImageTextOnlyCompletionRequiresConservativeSignals(t *testing.T) 
 	}
 }
 
-func TestOpenAIImageTextOnlyCompletionRejectsTrailingMessage(t *testing.T) {
+func TestOpenAIImageTextOnlyCompletionRejectsMissingUser(t *testing.T) {
+	tests := []struct {
+		name    string
+		message map[string]any
+	}{
+		{
+			name: "system",
+			message: map[string]any{
+				"author":  map[string]any{"role": "system"},
+				"content": map[string]any{"content_type": "text", "parts": []any{"system text"}},
+			},
+		},
+		{
+			name:    "finished assistant",
+			message: openAIImageTextAssistant("finished_successfully", true, false, "text"),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			value := map[string]any{
+				"current_node": "only",
+				"mapping":      map[string]any{"only": openAIImageTestNode("", test.message)},
+			}
+			if reason := openAIImageTextOnlyCompletionReason(value); reason != "" {
+				t.Fatalf("branch without a user message was classified as %q", reason)
+			}
+		})
+	}
+}
+
+func TestOpenAIImageTextOnlyCompletionRejectsTrailingSystemContent(t *testing.T) {
 	value := openAIImageTextOnlyConversation("finished_successfully", true, false)
 	mapping := value["mapping"].(map[string]any)
-	mapping["trailing-tool"] = openAIImageTestNode("assistant", map[string]any{
-		"author":  map[string]any{"role": "tool"},
-		"content": map[string]any{"content_type": "text", "parts": []any{"tool text placeholder"}},
+	mapping["trailing-system"] = openAIImageTestNode("assistant", map[string]any{
+		"author":  map[string]any{"role": "system"},
+		"content": map[string]any{"content_type": "text", "parts": []any{"system text"}},
 	})
-	value["current_node"] = "trailing-tool"
+	value["current_node"] = "trailing-system"
 	if reason := openAIImageTextOnlyCompletionReason(value); reason != "" {
-		t.Fatalf("trailing tool message must prevent text-only completion, got %q", reason)
+		t.Fatalf("trailing system content was classified as %q", reason)
+	}
+}
+
+func TestOpenAIImageTextOnlyCompletionRejectsToolMessages(t *testing.T) {
+	tests := []struct {
+		name      string
+		toolAfter bool
+	}{
+		{name: "before assistant"},
+		{name: "after assistant", toolAfter: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			value := openAIImageTextOnlyConversation("finished_successfully", true, false)
+			mapping := value["mapping"].(map[string]any)
+			tool := openAIImageTestNode("user", map[string]any{
+				"author":  map[string]any{"role": "tool"},
+				"content": map[string]any{"content_type": "text", "parts": []any{"tool text placeholder"}},
+			})
+			if test.toolAfter {
+				tool["parent"] = "assistant"
+				mapping["trailing-tool"] = tool
+				value["current_node"] = "trailing-tool"
+			} else {
+				mapping["assistant"].(map[string]any)["parent"] = "tool"
+				mapping["tool"] = tool
+				value["current_node"] = "assistant"
+			}
+			if reason := openAIImageTextOnlyCompletionReason(value); reason != "" {
+				t.Fatalf("tool message must prevent text-only completion, got %q", reason)
+			}
+		})
 	}
 }
 
@@ -189,6 +256,25 @@ func TestOpenAIImageTextOnlyCompletionIgnoresUserInputAsset(t *testing.T) {
 	}
 }
 
+func TestOpenAIImageTextOnlyCompletionAcceptsFinalAssistantChannel(t *testing.T) {
+	value := openAIImageTextOnlyConversation("finished_successfully", true, false)
+	assistant := value["mapping"].(map[string]any)["assistant"].(map[string]any)["message"].(map[string]any)
+	assistant["channel"] = "final"
+	if reason := openAIImageTextOnlyCompletionReason(value); reason != openAIImageTextOnlyCompletionReasonValue {
+		t.Fatalf("final assistant channel changed text-only result: %q", reason)
+	}
+}
+
+func TestOpenAIImageTextOnlyCompletionAllowsTrailingEmptyMessage(t *testing.T) {
+	value := openAIImageTextOnlyConversation("finished_successfully", true, false)
+	mapping := value["mapping"].(map[string]any)
+	mapping["placeholder"] = openAIImageTestNode("assistant", nil)
+	value["current_node"] = "placeholder"
+	if reason := openAIImageTextOnlyCompletionReason(value); reason != openAIImageTextOnlyCompletionReasonValue {
+		t.Fatalf("trailing empty message changed text-only result: %q", reason)
+	}
+}
+
 func TestOpenAIImageTextOnlyCompletionRejectsAmbiguousBranches(t *testing.T) {
 	value := map[string]any{
 		"mapping": map[string]any{
@@ -201,7 +287,7 @@ func TestOpenAIImageTextOnlyCompletionRejectsAmbiguousBranches(t *testing.T) {
 			}),
 			"assistant-b": openAIImageTestNode("user", map[string]any{
 				"author": map[string]any{"role": "assistant"}, "status": "finished_successfully", "end_turn": true,
-				"create_time": 2, "content": map[string]any{"content_type": "text", "parts": []any{"b"}},
+				"create_time": 99, "content": map[string]any{"content_type": "text", "parts": []any{"b"}},
 			}),
 		},
 	}

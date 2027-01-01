@@ -2,7 +2,6 @@ package provider
 
 import (
 	"encoding/json"
-	"sort"
 	"strings"
 )
 
@@ -41,18 +40,21 @@ func openAIImageTextOnlyCompletion(value any) (string, string) {
 			lastUser = index
 		}
 	}
+	if lastUser < 0 {
+		return "", ""
+	}
 
 	lastAssistant := -1
+	lastMessageIndex := lastUser
 	for index := lastUser + 1; index < len(path); index++ {
 		record := path[index]
 		message := record.message
+		if len(message) > 0 {
+			lastMessageIndex = index
+		}
 		role := openAIImageMessageRole(message)
 		if role == "tool" {
-			metadata := openAIImageMessageMetadata(message)
-			if strings.TrimSpace(stringValue(metadata["async_task_type"])) != "" ||
-				hasOpenAIImageAssetPointer(message) || openAIImageMessageContentType(message) != "text" {
-				return "", ""
-			}
+			return "", ""
 		}
 		if hasOpenAIImageAssetPointer(message) {
 			return "", ""
@@ -62,16 +64,18 @@ func openAIImageTextOnlyCompletion(value any) (string, string) {
 			if strings.TrimSpace(stringValue(metadata["async_task_type"])) != "" {
 				return "", ""
 			}
+			channel, ok := message["channel"].(string)
+			if ok {
+				channel = strings.ToLower(strings.TrimSpace(channel))
+				if channel != "" && channel != "final" {
+					return "", ""
+				}
+			}
 			lastAssistant = index
 		}
 	}
-	if lastAssistant < 0 {
+	if lastAssistant < 0 || lastAssistant != lastMessageIndex {
 		return "", ""
-	}
-	for index := lastAssistant + 1; index < len(path); index++ {
-		if role := openAIImageMessageRole(path[index].message); role != "" && role != "system" {
-			return "", ""
-		}
 	}
 
 	target := path[lastAssistant]
@@ -98,11 +102,17 @@ func openAIImageTextOnlyCompletion(value any) (string, string) {
 }
 
 func openAIImageActiveBranch(root, mapping map[string]any) ([]openAIImageActiveMessage, bool) {
-	currentNode, _ := root["current_node"].(string)
-	currentNode = strings.TrimSpace(currentNode)
-	if currentNode != "" {
-		if _, ok := mapping[currentNode]; ok {
-			return openAIImageBuildBranch(mapping, currentNode)
+	rawCurrentNode, exists := root["current_node"]
+	if exists && rawCurrentNode != nil {
+		currentNode, ok := rawCurrentNode.(string)
+		if !ok {
+			return nil, false
+		}
+		currentNode = strings.TrimSpace(currentNode)
+		if currentNode != "" {
+			if _, ok := mapping[currentNode]; ok {
+				return openAIImageBuildBranch(mapping, currentNode)
+			}
 		}
 	}
 
@@ -123,35 +133,10 @@ func openAIImageActiveBranch(root, mapping map[string]any) ([]openAIImageActiveM
 			leaves = append(leaves, messageID)
 		}
 	}
-	if len(leaves) == 0 {
+	if len(leaves) != 1 {
 		return nil, false
 	}
-	sort.Strings(leaves)
-	if len(leaves) == 1 {
-		return openAIImageBuildBranch(mapping, leaves[0])
-	}
-	// Without current_node, only a uniquely newest leaf is safe to inspect.
-	latest := ""
-	var latestTime float64
-	for _, messageID := range leaves {
-		createdAt, ok := openAIImageCreateTime(mapping[messageID])
-		if !ok {
-			return nil, false
-		}
-		if latest == "" {
-			latest = messageID
-			latestTime = createdAt
-			continue
-		}
-		if createdAt == latestTime {
-			return nil, false
-		}
-		if createdAt > latestTime {
-			latest = messageID
-			latestTime = createdAt
-		}
-	}
-	return openAIImageBuildBranch(mapping, latest)
+	return openAIImageBuildBranch(mapping, leaves[0])
 }
 
 func openAIImageBuildBranch(mapping map[string]any, currentNode string) ([]openAIImageActiveMessage, bool) {
@@ -201,15 +186,6 @@ func openAIImageParentID(node map[string]any) (string, bool) {
 		return "", false
 	}
 	return strings.TrimSpace(value), true
-}
-
-func openAIImageCreateTime(rawNode any) (float64, bool) {
-	node, ok := rawNode.(map[string]any)
-	if !ok {
-		return 0, false
-	}
-	message, _ := node["message"].(map[string]any)
-	return numberValue(message["create_time"])
 }
 
 func openAIImageMessageRole(message map[string]any) string {

@@ -64,8 +64,12 @@ func openAIImageTextOnlyCompletion(value any) (string, string) {
 			if strings.TrimSpace(stringValue(metadata["async_task_type"])) != "" {
 				return "", ""
 			}
-			channel, ok := message["channel"].(string)
-			if ok {
+			rawChannel, hasChannel := message["channel"]
+			if hasChannel && rawChannel != nil {
+				channel, ok := rawChannel.(string)
+				if !ok {
+					return "", ""
+				}
 				channel = strings.ToLower(strings.TrimSpace(channel))
 				if channel != "" && channel != "final" {
 					return "", ""
@@ -86,11 +90,11 @@ func openAIImageTextOnlyCompletion(value any) (string, string) {
 	metadata := openAIImageMessageMetadata(message)
 	status := strings.ToLower(strings.TrimSpace(stringValue(message["status"])))
 	metadataStatus := strings.ToLower(strings.TrimSpace(stringValue(metadata["status"])))
-	if status == "in_progress" || metadataStatus == "in_progress" {
-		return "", ""
-	}
 	finishDetails, _ := metadata["finish_details"].(map[string]any)
 	finishType := strings.ToLower(strings.TrimSpace(stringValue(finishDetails["type"])))
+	if status == "in_progress" || metadataStatus == "in_progress" || finishType == "in_progress" {
+		return "", ""
+	}
 	if status != "finished_successfully" && finishType != "finished_successfully" {
 		return "", ""
 	}

@@ -307,6 +307,25 @@ func TestOpenAIImageTextOnlyCompletionRejectsNonObjectMessage(t *testing.T) {
 	}
 }
 
+func TestOpenAIImageTextOnlyCompletionRejectsConflictingProgressAndChannelType(t *testing.T) {
+	value := openAIImageTextOnlyConversation("finished_successfully", true, true)
+	mapping := value["mapping"].(map[string]any)
+	assistantNode := mapping["assistant"].(map[string]any)
+	msg := assistantNode["message"].(map[string]any)
+	meta := msg["metadata"].(map[string]any)
+	meta["finish_details"] = map[string]any{"type": "in_progress"}
+	if reason := openAIImageTextOnlyCompletionReason(value); reason != "" {
+		t.Fatalf("finish_details.type=in_progress must veto completion: %q", reason)
+	}
+
+	value2 := openAIImageTextOnlyConversation("finished_successfully", true, false)
+	msg2 := value2["mapping"].(map[string]any)["assistant"].(map[string]any)["message"].(map[string]any)
+	msg2["channel"] = 123
+	if reason := openAIImageTextOnlyCompletionReason(value2); reason != "" {
+		t.Fatalf("non-string channel must veto completion: %q", reason)
+	}
+}
+
 func TestOpenAIImageTextOnlyCompletionRejectsAmbiguousBranches(t *testing.T) {
 	value := map[string]any{
 		"mapping": map[string]any{

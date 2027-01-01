@@ -54,6 +54,29 @@ func TestOpenAIImageTextOnlyCompletionTerminatesAfterFourStablePolls(t *testing.
 	}
 }
 
+func TestOpenAIImageTextOnlyCompletionResetsStreakOnProgress(t *testing.T) {
+	const fileID = "file_000000001234567890abcdef12345678"
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch polls.Add(1) {
+		case 1, 2, 3, 5, 6:
+			_ = json.NewEncoder(w).Encode(openAIImageTextOnlyConversation("finished_successfully", true, false))
+		case 4:
+			_ = json.NewEncoder(w).Encode(openAIImageTextOnlyConversation("in_progress", true, false))
+		default:
+			writeGeneratedImageConversation(w, fileID)
+		}
+	}))
+	defer server.Close()
+
+	client := NewOpenAIImage(server.URL, server.Client(), nil, 10*time.Second)
+	client.pollInterval = time.Millisecond
+	refs, err := client.pollConversation(context.Background(), accounts.Account{}, "conversation-reset")
+	if err != nil || len(refs) != 1 || refs[0] != fileID || polls.Load() != 7 {
+		t.Fatalf("expected the image on poll 7, got refs=%v polls=%d err=%v", refs, polls.Load(), err)
+	}
+}
+
 func TestOpenAIImageTextOnlyCompletionRequiresConservativeSignals(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -68,14 +91,14 @@ func TestOpenAIImageTextOnlyCompletionRequiresConservativeSignals(t *testing.T) 
 		{name: "in progress", status: "in_progress", endTurn: true, contentType: "text", includeAssistant: true},
 		{name: "continues turn", status: "finished_successfully", endTurn: false, contentType: "text", includeAssistant: true},
 		{name: "non text assistant", status: "finished_successfully", endTurn: true, contentType: "multimodal_text", includeAssistant: true},
-		{name: "image tool placeholder", status: "finished_successfully", endTurn: true, toolMessage: true, contentType: "text", includeAssistant: true},
+		{name: "plain text tool", status: "finished_successfully", endTurn: true, toolMessage: true, contentType: "text", includeAssistant: true},
 		{name: "assistant async task", status: "finished_successfully", endTurn: true, contentType: "text", assistantAsync: true, includeAssistant: true},
 		{name: "assistant commentary channel", status: "finished_successfully", endTurn: true, contentType: "text", assistantChannel: "commentary", includeAssistant: true},
 		{name: "no assistant after user", status: "finished_successfully", endTurn: true, contentType: "text"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			assistant := openAIImageTextAssistant(test.status, test.endTurn, false, test.contentType)
+			assistant := openAIImageTextAssistant(test.status, test.endTurn, test.status == "in_progress", test.contentType)
 			if test.assistantAsync {
 				assistant["metadata"] = map[string]any{"async_task_type": "image_gen"}
 			}
@@ -388,9 +411,8 @@ func openAIImageTextOnlyConversationWithTool(assistant map[string]any, includeTo
 	}
 	if includeTool {
 		mapping["tool"] = openAIImageTestNode("user", map[string]any{
-			"author":   map[string]any{"role": "tool"},
-			"metadata": map[string]any{"async_task_type": "image_gen"},
-			"content":  map[string]any{"content_type": "multimodal_text", "parts": []any{"正在生成"}},
+			"author":  map[string]any{"role": "tool"},
+			"content": map[string]any{"content_type": "text", "parts": []any{"正在生成"}},
 		})
 		assistantParent = "tool"
 	}

@@ -32,6 +32,11 @@ type imageTaskFixture struct {
 
 func newImageTaskFixture(t *testing.T) *imageTaskFixture {
 	t.Helper()
+	return newImageTaskFixtureWithPoll(t, nil)
+}
+
+func newImageTaskFixtureWithPoll(t *testing.T, poll http.HandlerFunc) *imageTaskFixture {
+	t.Helper()
 	fixture := &imageTaskFixture{entered: make(chan struct{}, 20)}
 	fixture.expectedToken.Store("")
 	fixture.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -62,6 +67,10 @@ func newImageTaskFixture(t *testing.T) *imageTaskFixture {
 		case strings.HasPrefix(r.URL.Path, "/backend-api/conversation/"):
 			if expected := fixture.expectedToken.Load().(string); expected != "" && r.Header.Get("Authorization") != "Bearer "+expected {
 				fixture.wrongAccount.Store(true)
+			}
+			if poll != nil {
+				poll(w, r)
+				return
 			}
 			if fixture.rateLimited.Load() {
 				w.Header().Set("Retry-After", "1")

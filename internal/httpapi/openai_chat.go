@@ -215,7 +215,7 @@ func (s *Server) completeOpenAIImageChat(w http.ResponseWriter, r *http.Request,
 		selected = lease.Account
 		s.accountPool.Release(lease)
 		if err != nil {
-			s.accountPool.Feedback(lease.Account, upstreamStatus(err), err)
+			s.feedbackImageAccount(lease.Account, err)
 			excluded[lease.Account.Token] = true
 			lastErr = err
 			if !provider.ImageSubmissionUncertain(err) && s.shouldRetry(upstreamStatus(err), attempt) {
@@ -236,7 +236,7 @@ func (s *Server) completeOpenAIImageChat(w http.ResponseWriter, r *http.Request,
 		item, localURL, resolveErr := s.openAIImage.Resolve(r.Context(), selected, image, "url", s.cfg.ImageDataDir, requestPublicBase(r))
 		if resolveErr != nil {
 			w.Header().Set("X-Image-Submission-Uncertain", "true")
-			s.accountPool.Feedback(selected, upstreamStatus(resolveErr), resolveErr)
+			s.feedbackImageAccount(selected, resolveErr)
 			writeError(w, upstreamStatus(resolveErr), resolveErr.Error(), "upstream_error")
 			return
 		}

@@ -60,7 +60,7 @@ func TestReserveWithCooldownGraceRetriesPaidSelectionWhenNoCooldown(t *testing.T
 	lease, err := reserveWithCooldownGrace(
 		context.Background(),
 		time.Second,
-		func() (time.Duration, bool) { return 0, false },
+		func() (time.Duration, bool, error) { return 0, false, nil },
 		func(ctx context.Context) (*accounts.Lease, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -94,7 +94,7 @@ func TestReserveWithCooldownGraceRetriesPaidSelectionWhenNoCooldown(t *testing.T
 	lease, err = reserveWithCooldownGrace(
 		context.Background(),
 		time.Second,
-		func() (time.Duration, bool) { return 0, false },
+		func() (time.Duration, bool, error) { return 0, false, nil },
 		reservePaid,
 	)
 	if err != nil {
@@ -115,7 +115,7 @@ func TestReserveWithCooldownGraceReturnsParentCancellation(t *testing.T) {
 	lease, err := reserveWithCooldownGrace(
 		ctx,
 		time.Second,
-		func() (time.Duration, bool) { return 5 * time.Second, true },
+		func() (time.Duration, bool, error) { return 5 * time.Second, true, nil },
 		func(ctx context.Context) (*accounts.Lease, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -137,7 +137,7 @@ func TestReserveWithCooldownGraceReturnsGraceDeadline(t *testing.T) {
 	lease, err := reserveWithCooldownGrace(
 		context.Background(),
 		80*time.Millisecond,
-		func() (time.Duration, bool) { return 5 * time.Second, true },
+		func() (time.Duration, bool, error) { return 5 * time.Second, true, nil },
 		func(ctx context.Context) (*accounts.Lease, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -145,11 +145,54 @@ func TestReserveWithCooldownGraceReturnsGraceDeadline(t *testing.T) {
 			return &accounts.Lease{}, nil
 		},
 	)
-	if lease != nil || !errors.Is(err, context.DeadlineExceeded) {
+	if lease != nil || !errors.Is(err, errPaidCooldownGraceTimeout) {
 		t.Fatalf("grace deadline = lease %p, error=%v", lease, err)
 	}
 	if elapsed := time.Since(started); elapsed < 50*time.Millisecond || elapsed > time.Second {
 		t.Fatalf("grace deadline elapsed = %v", elapsed)
+	}
+}
+
+func TestReserveWithCooldownGracePropagatesCooldownError(t *testing.T) {
+	errStoreBroken := errors.New("store read failed")
+	calls := 0
+	lease, err := reserveWithCooldownGrace(
+		context.Background(),
+		time.Second,
+		func() (time.Duration, bool, error) { return 0, false, errStoreBroken },
+		func(context.Context) (*accounts.Lease, error) {
+			calls++
+			return &accounts.Lease{}, nil
+		},
+	)
+	if lease != nil || !errors.Is(err, errStoreBroken) {
+		t.Fatalf("cooldown error = lease %p, error=%v", lease, err)
+	}
+	if calls != 0 {
+		t.Fatalf("paid reserve was called %d times after cooldown error", calls)
+	}
+}
+
+func TestReserveWithCooldownGraceReturnsUnexpectedReserveError(t *testing.T) {
+	errInternal := errors.New("paid reserve failed")
+	calls := 0
+	lease, err := reserveWithCooldownGrace(
+		context.Background(),
+		time.Second,
+		func() (time.Duration, bool, error) { return 5 * time.Millisecond, true, nil },
+		func(ctx context.Context) (*accounts.Lease, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			calls++
+			return nil, errInternal
+		},
+	)
+	if lease != nil || !errors.Is(err, errInternal) {
+		t.Fatalf("reserve error = lease %p, error=%v", lease, err)
+	}
+	if calls != 1 {
+		t.Fatalf("paid reserve was called %d times", calls)
 	}
 }
 

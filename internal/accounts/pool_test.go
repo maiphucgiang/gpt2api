@@ -38,6 +38,26 @@ func TestPoolRoundRobinAndFailureCooldown(t *testing.T) {
 	}
 }
 
+func TestSyncAccountsLockedPreservesNewestRevision(t *testing.T) {
+	p := New(nil)
+	itemsV1 := []map[string]any{{"access_token": "v1", "pool": "basic"}}
+	itemsV2 := []map[string]any{{"access_token": "v2", "pool": "basic"}}
+	itemsV3 := []map[string]any{{"access_token": "v3", "pool": "basic"}}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.syncAccountsLocked(itemsV2, 2)
+	p.syncAccountsLocked(itemsV1, 1)
+	if p.revision != 2 || len(p.accounts) != 1 || p.accounts[0].Token != "v2" {
+		t.Fatalf("older revision changed cache: revision=%d, accounts=%#v", p.revision, p.accounts)
+	}
+
+	p.syncAccountsLocked(itemsV3, 3)
+	if p.revision != 3 || len(p.accounts) != 1 || p.accounts[0].Token != "v3" {
+		t.Fatalf("newer revision did not update cache: revision=%d, accounts=%#v", p.revision, p.accounts)
+	}
+}
+
 func TestPoolCooldownOnlyRemainingReportsOnlyMemoryCooldown(t *testing.T) {
 	root := t.TempDir()
 	repository := store.New(filepath.Join(root, "accounts.json"), filepath.Join(root, "keys.json"), filepath.Join(root, "config.json"))

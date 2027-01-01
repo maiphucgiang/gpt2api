@@ -300,8 +300,9 @@ func RetryAfterDuration(err error) time.Duration {
 	return time.Duration(amount) * time.Minute
 }
 
+// syncAccountsLocked updates the cached accounts and must be called with p.mu held.
 func (p *Pool) syncAccountsLocked(items []map[string]any, revision uint64) {
-	if p.revision != revision {
+	if revision > p.revision {
 		p.accounts = normalizeAccounts(items)
 		p.revision = revision
 	}
